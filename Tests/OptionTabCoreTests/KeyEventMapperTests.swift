@@ -58,4 +58,33 @@ final class KeyEventMapperTests: XCTestCase {
         XCTAssertEqual(mapper.map(.keyDown(keyCode: .leftArrow, modifiers: [.option], isRepeat: false)), .previous)
         XCTAssertEqual(mapper.map(.keyDown(keyCode: .rightArrow, modifiers: [.option], isRepeat: false)), .next)
     }
+
+    func testDetectsOptionTabEvenWhenKeyDownLacksModifierFlag() {
+        var mapper = KeyEventMapper()
+
+        _ = mapper.map(.flagsChanged(modifiers: [.option]))
+        let event = mapper.map(.keyDown(keyCode: .tab, modifiers: [], isRepeat: false))
+
+        XCTAssertEqual(event, .optionTab)
+    }
+
+    func testDetectsArrowNavigationEvenWhenKeyDownLacksModifierFlag() {
+        var mapper = KeyEventMapper()
+
+        _ = mapper.map(.flagsChanged(modifiers: [.option]))
+
+        XCTAssertEqual(mapper.map(.keyDown(keyCode: .leftArrow, modifiers: [], isRepeat: false)), .previous)
+        XCTAssertEqual(mapper.map(.keyDown(keyCode: .rightArrow, modifiers: [], isRepeat: false)), .next)
+    }
+
+    func testDoesNotOverwriteTrackedOptionStateFromKeyDownFlags() {
+        var mapper = KeyEventMapper()
+
+        _ = mapper.map(.flagsChanged(modifiers: [.option]))
+        _ = mapper.map(.keyDown(keyCode: .tab, modifiers: [], isRepeat: false))
+        _ = mapper.map(.keyUp(keyCode: .tab, modifiers: []))
+        let release = mapper.map(.flagsChanged(modifiers: []))
+
+        XCTAssertEqual(release, .optionReleased)
+    }
 }

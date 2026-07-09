@@ -4,6 +4,8 @@ import OptionTabCore
 final class SwitcherOverlayWindowController {
     private let layout = OverlayLayout()
     private var panel: NSPanel?
+    private weak var blurView: RoundedVisualEffectView?
+    private weak var selectionHighlightView: SelectionHighlightView?
     private var itemViews: [Int: SwitcherItemView] = [:]
     private var selectedWindowID: Int?
     private var selectionStep = 0
@@ -17,6 +19,7 @@ final class SwitcherOverlayWindowController {
         panel.contentView = content
         let panelFrame = position(panel: panel, itemCount: items.count)
         applyMetrics(to: content, itemCount: items.count, containerWidth: panelFrame.width)
+        content.layoutSubtreeIfNeeded()
         panel.orderFrontRegardless()
         select(windowID: selectedWindowID)
     }
@@ -30,14 +33,29 @@ final class SwitcherOverlayWindowController {
 
         for (id, view) in itemViews {
             view.isSelected = id == windowID
-            if changed, id == windowID {
-                view.animateSelection(animationSequence.next())
-            }
+        }
+
+        guard let windowID,
+              let view = itemViews[windowID],
+              let blurView,
+              let selectionHighlightView else {
+            return
+        }
+
+        blurView.layoutSubtreeIfNeeded()
+        let targetFrame = blurView.convert(view.bounds, from: view).insetBy(dx: -4, dy: -4)
+        if changed {
+            selectionHighlightView.move(to: targetFrame, animation: animationSequence.next())
+        } else {
+            selectionHighlightView.frame = targetFrame
         }
     }
 
     func hide() {
         panel?.orderOut(nil)
+        selectionHighlightView?.removeFromSuperview()
+        blurView = nil
+        selectionHighlightView = nil
         itemViews.removeAll()
         selectedWindowID = nil
         selectionStep = 0
@@ -75,6 +93,13 @@ final class SwitcherOverlayWindowController {
         blur.cornerRadius = 16
         blur.layer?.borderWidth = 0
         blur.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.28).cgColor
+        blurView = blur
+
+        let highlight = SelectionHighlightView()
+        highlight.translatesAutoresizingMaskIntoConstraints = true
+        highlight.frame = .zero
+        blur.addSubview(highlight)
+        selectionHighlightView = highlight
 
         let stack = NSStackView()
         stack.orientation = .horizontal
@@ -192,16 +217,20 @@ final class SwitcherItemView: NSView {
     private var iconHeightConstraint: NSLayoutConstraint?
     private var titleWidthConstraint: NSLayoutConstraint?
     private var appWidthConstraint: NSLayoutConstraint?
+    private let imageView = NSImageView()
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let appLabel = NSTextField(labelWithString: "")
 
     var isSelected = false {
         didSet {
-            layer?.borderWidth = isSelected ? 3 : 0
-            layer?.borderColor = isSelected
-                ? NSColor.controlAccentColor.cgColor
-                : NSColor.clear.cgColor
             layer?.backgroundColor = isSelected
-                ? NSColor.controlAccentColor.withAlphaComponent(0.22).cgColor
+                ? NSColor.black.withAlphaComponent(0.28).cgColor
                 : NSColor.black.withAlphaComponent(0.20).cgColor
+            titleLabel.textColor = isSelected ? .white : NSColor.white.withAlphaComponent(0.92)
+            appLabel.textColor = isSelected
+                ? NSColor.white.withAlphaComponent(0.92)
+                : NSColor.white.withAlphaComponent(0.7)
+            imageView.alphaValue = isSelected ? 1 : 0.92
         }
     }
 
@@ -214,19 +243,18 @@ final class SwitcherItemView: NSView {
         layer?.borderColor = NSColor.clear.cgColor
         layer?.backgroundColor = NSColor.black.withAlphaComponent(0.20).cgColor
 
-        let imageView = NSImageView()
         imageView.image = icon
         imageView.imageScaling = .scaleProportionallyUpOrDown
         imageView.translatesAutoresizingMaskIntoConstraints = false
 
-        let titleLabel = NSTextField(labelWithString: title)
+        titleLabel.stringValue = title
         titleLabel.font = .systemFont(ofSize: 12, weight: .medium)
-        titleLabel.textColor = .white
+        titleLabel.textColor = NSColor.white.withAlphaComponent(0.92)
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.maximumNumberOfLines = 2
         titleLabel.alignment = .center
 
-        let appLabel = NSTextField(labelWithString: appName)
+        appLabel.stringValue = appName
         appLabel.font = .systemFont(ofSize: 10, weight: .regular)
         appLabel.textColor = NSColor.white.withAlphaComponent(0.7)
         appLabel.lineBreakMode = .byTruncatingTail
@@ -273,16 +301,74 @@ final class SwitcherItemView: NSView {
         appWidthConstraint?.constant = max(28, width - 20)
     }
 
-    func animateSelection(_ animation: SelectionAnimation) {
-        guard let layer else { return }
-        layer.removeAnimation(forKey: "optionTabSelection")
+    private func recordAnimationTrace(_ animation: SelectionAnimation) {
+        let line = [
+            Date().description,
+            "animation=\(animation.name)",
+            "duration=\(animation.duration)",
+            "xOffset=\(animation.xOffset)",
+            "yOffset=\(animation.yOffset)",
+            "scale=\(animation.scale)",
+            "rotation=\(animation.rotationDegrees)"
+        ].joined(separator: " ") + "\n"
+
+        DispatchQueue.global(qos: .utility).async {
+            let url = URL(fileURLWithPath: "/tmp/option-tab-animation-trace.log")
+            guard let data = line.data(using: .utf8) else { return }
+            if FileManager.default.fileExists(atPath: url.path),
+               let handle = try? FileHandle(forWritingTo: url) {
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: data)
+                try? handle.close()
+            } else {
+                try? data.write(to: url)
+            }
+        }
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+}
+
+private final class SelectionHighlightView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 14
+        layer?.borderWidth = 2
+        layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.92).cgColor
+        layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.18).cgColor
+        layer?.shadowColor = NSColor.controlAccentColor.withAlphaComponent(0.4).cgColor
+        layer?.shadowOpacity = 1
+        layer?.shadowRadius = 16
+        layer?.shadowOffset = .zero
+    }
+
+    func move(to frame: NSRect, animation: SelectionAnimation) {
+        guard let layer else {
+            self.frame = frame
+            return
+        }
+
+        if self.frame == .zero {
+            self.frame = frame
+        }
+
         recordAnimationTrace(animation)
 
-        let up = CATransform3DConcat(
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = animation.duration
+            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            animator().frame = frame
+        }
+
+        layer.removeAnimation(forKey: "selectionHighlightTransform")
+        let lifted = CATransform3DConcat(
             CATransform3DMakeTranslation(CGFloat(animation.xOffset), CGFloat(animation.yOffset), 0),
             CATransform3DMakeScale(CGFloat(animation.scale), CGFloat(animation.scale), 1)
         )
-        let tilted = CATransform3DRotate(up, CGFloat(animation.rotationDegrees * .pi / 180), 0, 0, 1)
+        let tilted = CATransform3DRotate(lifted, CGFloat(animation.rotationDegrees * .pi / 180), 0, 0, 1)
 
         let keyframes = CAKeyframeAnimation(keyPath: "transform")
         keyframes.values = [
@@ -291,20 +377,20 @@ final class SwitcherItemView: NSView {
             CATransform3DMakeScale(CGFloat(animation.settleScale), CGFloat(animation.settleScale), 1),
             CATransform3DIdentity
         ]
-        keyframes.keyTimes = [0, 0.45, 0.75, 1]
+        keyframes.keyTimes = [0, 0.4, 0.72, 1]
         keyframes.duration = animation.duration
         keyframes.timingFunctions = [
             CAMediaTimingFunction(name: .easeOut),
             CAMediaTimingFunction(name: .easeInEaseOut),
             CAMediaTimingFunction(name: .easeOut)
         ]
-        layer.add(keyframes, forKey: "optionTabSelection")
+        layer.add(keyframes, forKey: "selectionHighlightTransform")
     }
 
     private func recordAnimationTrace(_ animation: SelectionAnimation) {
         let line = [
             Date().description,
-            "animation=\(animation.name)",
+            "highlightAnimation=\(animation.name)",
             "duration=\(animation.duration)",
             "xOffset=\(animation.xOffset)",
             "yOffset=\(animation.yOffset)",

@@ -28,11 +28,11 @@ public struct SelectionAnimationPlanner: Sendable {
 }
 
 public struct SelectionAnimationSequence: Sendable {
-    private var seed: Int?
+    private var seed: Int
     private var lastIndex: Int?
 
     public init() {
-        self.seed = nil
+        self.seed = Int.random(in: 0...Int(Int32.max))
     }
 
     public init(seed: Int) {
@@ -41,15 +41,9 @@ public struct SelectionAnimationSequence: Sendable {
 
     public mutating func next() -> SelectionAnimation {
         let count = SelectionAnimationPlanner.variants.count
-        let rawIndex: Int
-        if let currentSeed = seed {
-            let nextSeed = (currentSeed &* 1_103_515_245 &+ 12_345) & 0x7fffffff
-            seed = nextSeed
-            rawIndex = nextSeed
-        } else {
-            rawIndex = Int.random(in: 0...Int(Int32.max))
-        }
-        var index = rawIndex % count
+        let nextSeed = (seed &* 1_103_515_245 &+ 12_345) & 0x7fffffff
+        seed = nextSeed
+        var index = nextSeed % count
         if count > 1, index == lastIndex {
             index = (index + 1) % count
         }

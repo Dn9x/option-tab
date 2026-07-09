@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let model = WindowSwitchingModel()
     private let eventPolicy = SwitcherEventPolicy()
     private let overlay = SwitcherOverlayWindowController()
+    private var hotKeyController: GlobalShortcutController?
     private let sessionPreparationQueue = DispatchQueue(label: "local.option-tab.session-preparation")
     private let eventTraceQueue = DispatchQueue(label: "local.option-tab.event-trace")
     private var eventTap: EventTapController?
@@ -32,7 +33,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         try? FileManager.default.removeItem(atPath: "/tmp/option-tab-post-delivery-trace.log")
         try? FileManager.default.removeItem(atPath: "/tmp/option-tab-animation-trace.log")
 
-        let tap = EventTapController { [weak self] event in
+        let shortcuts = GlobalShortcutController { [weak self] action in
+            DispatchQueue.main.async {
+                self?.handleShortcut(action)
+            }
+        }
+        hotKeyController = shortcuts
+        _ = shortcuts.start()
+
+        let tap = EventTapController(capturesNavigationEvents: false) { [weak self] event in
             self?.handle(event) ?? .passThrough
         }
         eventTap = tap
@@ -130,6 +139,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .passThrough:
             return .passThrough
         }
+    }
+
+    private func handleShortcut(_ action: GlobalShortcutAction) {
+        let event: SwitcherKeyEvent
+        switch action {
+        case .optionTab:
+            event = .optionTab
+        case .previous:
+            event = .previous
+        case .next:
+            event = .next
+        }
+        _ = handle(event)
     }
 
     private func enqueueOptionTab() -> SwitcherEventResult {

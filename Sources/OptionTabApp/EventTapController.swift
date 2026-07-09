@@ -9,6 +9,7 @@ enum SwitcherEventResult {
 
 final class EventTapController {
     private let handler: (SwitcherKeyEvent) -> SwitcherEventResult
+    private let capturesNavigationEvents: Bool
     private var keyEventMapper = KeyEventMapper()
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
@@ -17,7 +18,11 @@ final class EventTapController {
     private let rawTraceQueue = DispatchQueue(label: "local.option-tab.raw-event-trace")
     private static var activeController: EventTapController?
 
-    init(handler: @escaping (SwitcherKeyEvent) -> SwitcherEventResult) {
+    init(
+        capturesNavigationEvents: Bool,
+        handler: @escaping (SwitcherKeyEvent) -> SwitcherEventResult
+    ) {
+        self.capturesNavigationEvents = capturesNavigationEvents
         self.handler = handler
     }
 
@@ -73,6 +78,11 @@ final class EventTapController {
             let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
             let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
             let modifiers = KeyModifiers(cgEventFlags: event.flags)
+            if !capturesNavigationEvents,
+               let physicalKeyCode = PhysicalKeyCode(rawValue: Int(keyCode)),
+               physicalKeyCode == .tab || physicalKeyCode == .leftArrow || physicalKeyCode == .rightArrow {
+                return .other
+            }
             if let physicalKeyCode = PhysicalKeyCode(rawValue: Int(keyCode)) {
                 return keyEventMapper.map(.keyDown(
                     keyCode: physicalKeyCode,
@@ -90,6 +100,11 @@ final class EventTapController {
         if type == .keyUp {
             let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
             let modifiers = KeyModifiers(cgEventFlags: event.flags)
+            if !capturesNavigationEvents,
+               let physicalKeyCode = PhysicalKeyCode(rawValue: Int(keyCode)),
+               physicalKeyCode == .tab || physicalKeyCode == .leftArrow || physicalKeyCode == .rightArrow {
+                return .other
+            }
             if let physicalKeyCode = PhysicalKeyCode(rawValue: Int(keyCode)) {
                 return keyEventMapper.map(.keyUp(
                     keyCode: physicalKeyCode,

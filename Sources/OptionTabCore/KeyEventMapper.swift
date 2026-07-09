@@ -39,7 +39,7 @@ public enum SwitcherKeyEvent: Equatable, Sendable {
 }
 
 public struct KeyEventMapper: Sendable {
-    private var wasOptionDown = false
+    private var isOptionDown = false
     private var tabChordActive = false
 
     public init() {}
@@ -47,18 +47,18 @@ public struct KeyEventMapper: Sendable {
     public mutating func map(_ event: RawKeyEvent) -> SwitcherKeyEvent {
         switch event {
         case let .keyDown(keyCode, modifiers, isRepeat):
-            wasOptionDown = modifiers.contains(.option)
-            if modifiers.contains(.option), keyCode == .tab {
+            let optionDown = isOptionDown || modifiers.contains(.option)
+            if optionDown, keyCode == .tab {
                 tabChordActive = true
                 return isRepeat ? .swallow : .optionTab
             }
             if tabChordActive, keyCode == .tab {
                 return .swallow
             }
-            if modifiers.contains(.option), keyCode == .leftArrow {
+            if optionDown, keyCode == .leftArrow {
                 return .previous
             }
-            if modifiers.contains(.option), keyCode == .rightArrow {
+            if optionDown, keyCode == .rightArrow {
                 return .next
             }
             if keyCode == .escape {
@@ -67,32 +67,31 @@ public struct KeyEventMapper: Sendable {
             return .other
 
         case let .keyUp(keyCode, modifiers):
-            wasOptionDown = modifiers.contains(.option)
+            let optionDown = isOptionDown || modifiers.contains(.option)
             if keyCode == .tab, tabChordActive {
                 tabChordActive = false
                 return .swallow
             }
-            if modifiers.contains(.option), keyCode == .tab {
+            if optionDown, keyCode == .tab {
                 return .swallow
             }
             return .other
 
-        case let .keyDownUnknown(_, modifiers, _):
-            wasOptionDown = modifiers.contains(.option)
+        case .keyDownUnknown(_, _, _):
             return .other
 
         case let .flagsChanged(modifiers):
             let optionDown = modifiers.contains(.option)
-            defer { wasOptionDown = optionDown }
-            return wasOptionDown && !optionDown ? .optionReleased : .other
+            defer { isOptionDown = optionDown }
+            return isOptionDown && !optionDown ? .optionReleased : .other
 
         case let .modifierKeyChanged(keyCode, modifiers):
             let optionDown = modifiers.contains(.option)
-            defer { wasOptionDown = optionDown }
+            defer { isOptionDown = optionDown }
             if (keyCode == .leftOption || keyCode == .rightOption), !optionDown {
                 return .optionReleased
             }
-            return wasOptionDown && !optionDown ? .optionReleased : .other
+            return isOptionDown && !optionDown ? .optionReleased : .other
         }
     }
 }
