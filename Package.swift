@@ -20,6 +20,10 @@ let package = Package(
         .testTarget(
             name: "OptionTabCoreTests",
             dependencies: ["OptionTabCore"]
+        ),
+        .testTarget(
+            name: "OptionTabAppTests",
+            dependencies: ["OptionTabApp"]
         )
     ]
 )

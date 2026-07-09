@@ -6,9 +6,7 @@ SOURCE_APP="$ROOT_DIR/dist/Option-tab.app"
 INSTALL_DIR="$HOME/Applications"
 TARGET_APP="$INSTALL_DIR/Option-tab.app"
 
-if [[ ! -d "$SOURCE_APP" ]]; then
-  "$ROOT_DIR/scripts/build_app.sh"
-fi
+"$ROOT_DIR/scripts/build_app.sh"
 
 mkdir -p "$INSTALL_DIR"
 rm -rf "$TARGET_APP"

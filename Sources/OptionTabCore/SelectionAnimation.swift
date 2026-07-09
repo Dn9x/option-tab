@@ -28,26 +28,35 @@ public struct SelectionAnimationPlanner: Sendable {
 }
 
 public struct SelectionAnimationSequence: Sendable {
-    private var seed: Int
+    private var state: UInt64
     private var lastIndex: Int?
 
     public init() {
-        self.seed = Int.random(in: 0...Int(Int32.max))
+        self.state = UInt64.random(in: UInt64.min...UInt64.max)
     }
 
     public init(seed: Int) {
-        self.seed = seed
+        self.state = UInt64(bitPattern: Int64(seed))
     }
 
     public mutating func next() -> SelectionAnimation {
         let count = SelectionAnimationPlanner.variants.count
-        let nextSeed = (seed &* 1_103_515_245 &+ 12_345) & 0x7fffffff
-        seed = nextSeed
-        var index = nextSeed % count
+        var index = Int(nextRandom() % UInt64(count))
         if count > 1, index == lastIndex {
-            index = (index + 1) % count
+            index = Int(nextRandom() % UInt64(count - 1))
+            if let lastIndex, index >= lastIndex {
+                index += 1
+            }
         }
         lastIndex = index
         return SelectionAnimationPlanner.variants[index]
+    }
+
+    private mutating func nextRandom() -> UInt64 {
+        state &+= 0x9E3779B97F4A7C15
+        var mixed = state
+        mixed = (mixed ^ (mixed >> 30)) &* 0xBF58476D1CE4E5B9
+        mixed = (mixed ^ (mixed >> 27)) &* 0x94D049BB133111EB
+        return mixed ^ (mixed >> 31)
     }
 }

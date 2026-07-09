@@ -46,4 +46,15 @@ final class SelectionAnimationTests: XCTestCase {
 
         XCTAssertNotEqual(first.next().name, second.next().name)
     }
+
+    func testSeededAnimationSequenceDoesNotCollapseIntoFixedFourStepCycle() {
+        var sequence = SelectionAnimationSequence(seed: 1)
+
+        let names = (0..<12).map { _ in
+            sequence.next().name
+        }
+
+        XCTAssertNotEqual(Array(names[0..<4]), Array(names[4..<8]))
+        XCTAssertNotEqual(Array(names[4..<8]), Array(names[8..<12]))
+    }
 }

@@ -15,17 +15,26 @@ if CommandLine.arguments.contains("--diagnose-windows") {
         bundlePath: Bundle.main.bundlePath,
         visibleWindowCount: visibleItems.count
     )
-    print(diagnostics.logText(), terminator: "")
+    var output = diagnostics.logText()
     let visibleIDs = Set(visibleItems.map(\.window.id))
 
     for group in groups {
         let visibleWindows = group.snapshot.windows.filter { visibleIDs.contains($0.id) }
         guard !visibleWindows.isEmpty else { continue }
-        print("\(group.snapshot.appName) [\(group.snapshot.bundleIdentifier)] windows=\(visibleWindows.count)")
+        output += "\(group.snapshot.appName) [\(group.snapshot.bundleIdentifier)] windows=\(visibleWindows.count)\n"
         for window in visibleWindows {
-            print("  - \(window.title)")
+            output += "  - \(window.title)\n"
         }
     }
+    let debugReport = provider.debugReport()
+    output += "\n--- debugReport ---\n"
+    output += debugReport
+    print(output, terminator: "")
+    try? output.write(
+        to: URL(fileURLWithPath: "/tmp/option-tab-diagnose-windows.log"),
+        atomically: true,
+        encoding: .utf8
+    )
     exit(0)
 }
 
