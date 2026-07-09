@@ -1,0 +1,13 @@
+# Swift Package Manager
+.build/
+Package.resolved
+*.xcodeproj
+*.xcworkspace
+.swiftpm/
+DerivedData/
+
+# Build / distribution output
+dist/
+
+# Claude Code workspace artifacts
+.codebase-memory/
