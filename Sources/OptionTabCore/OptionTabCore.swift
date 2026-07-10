@@ -61,8 +61,10 @@ public struct WindowSwitchingModel {
         targetBundleIdentifiers: Set<String> = []
     ) -> [VisibleWindowItem] {
         groups.flatMap { group in
-            let isTarget = targetBundleIdentifiers.contains(group.bundleIdentifier)
-            guard isTarget || group.windows.count > 1 else { return [VisibleWindowItem]() }
+            // The switcher is only useful for apps with more than one window.
+            // Whitelisted cross-Space targets are scanned more aggressively, but a
+            // single-window target should still be hidden like any other app.
+            guard group.windows.count > 1 else { return [VisibleWindowItem]() }
             return group.windows.map { window in
                 VisibleWindowItem(app: group, window: window)
             }

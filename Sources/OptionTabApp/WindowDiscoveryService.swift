@@ -13,12 +13,12 @@ final class WindowDiscoveryService {
     // MARK: - Budgets and Timeouts
 
     private static let messagingTimeout: Float = 0.2
-    private static let runtimeGroupTimeout: TimeInterval = 1.2
+    private static let runtimeGroupTimeout: TimeInterval = 1.5
     private static let slowAppCooldown: TimeInterval = 8
-    private static let bruteForcePerMissingWindowLimit = 100
-    private static let bruteForceTotalAttemptsLimit = 500
-    private static let discoveryTimeBudget: TimeInterval = 0.150
+    private static let bruteForcePerMissingWindowLimit = 2000
+    private static let bruteForcePerAppTimeBudget: TimeInterval = 1.0
     private static let bruteForceCacheTTL: TimeInterval = 0.5
+    private static let overallDiscoveryTimeout: TimeInterval = 2.5
 
     // MARK: - State
 
@@ -59,29 +59,51 @@ final class WindowDiscoveryService {
 
         recordTrace("windowGroups start apps=\(apps.count) screenRecording=\(screenRecordingGranted)")
 
-        let budget = BruteForceBudget(
-            maxAttempts: Self.bruteForceTotalAttemptsLimit,
-            deadline: DispatchTime.now() + Self.discoveryTimeBudget
-        )
+        // Enumerate apps concurrently with bounded parallelism and a hard overall
+        // timeout. This prevents a handful of slow apps from blocking the overlay.
+        let resultsQueue = DispatchQueue(label: "local.option-tab.window-results")
+        var results: [RuntimeWindowGroup?] = Array(repeating: nil, count: apps.count)
 
-        let groups = apps.compactMap { app -> RuntimeWindowGroup? in
+        let operationQueue = OperationQueue()
+        operationQueue.name = "local.option-tab.discovery-per-app"
+        operationQueue.qualityOfService = .userInteractive
+        operationQueue.maxConcurrentOperationCount = 6
+
+        let completionGroup = DispatchGroup()
+
+        for (index, app) in apps.enumerated() {
             let appName = app.localizedName ?? app.bundleIdentifier ?? "Unknown App"
             if shouldSkipSlowApp(processIdentifier: app.processIdentifier) {
                 recordTrace("runtimeGroup skipSlowApp app=\(appName) pid=\(app.processIdentifier)")
-                return nil
+                continue
             }
-            recordTrace("runtimeGroup start app=\(appName) pid=\(app.processIdentifier)")
-            let started = CFAbsoluteTimeGetCurrent()
-            let result = timedRuntimeGroup(
-                for: app,
-                targetBundleIdentifiers: targetBundleIdentifiers,
-                screenRecordingGranted: screenRecordingGranted,
-                budget: budget
-            )
-            let durationMs = Int((CFAbsoluteTimeGetCurrent() - started) * 1000)
-            recordTrace("runtimeGroup end app=\(appName) pid=\(app.processIdentifier) durationMs=\(durationMs) windows=\(result?.windows.count ?? 0)")
-            return result
-        }.sorted {
+
+            completionGroup.enter()
+            let operation = BlockOperation { [weak self] in
+                defer { completionGroup.leave() }
+                guard let self else { return }
+                self.recordTrace("runtimeGroup start app=\(appName) pid=\(app.processIdentifier)")
+                let started = CFAbsoluteTimeGetCurrent()
+                let result = self.timedRuntimeGroup(
+                    for: app,
+                    targetBundleIdentifiers: targetBundleIdentifiers,
+                    screenRecordingGranted: screenRecordingGranted
+                )
+                let durationMs = Int((CFAbsoluteTimeGetCurrent() - started) * 1000)
+                self.recordTrace("runtimeGroup end app=\(appName) pid=\(app.processIdentifier) durationMs=\(durationMs) windows=\(result?.windows.count ?? 0)")
+                resultsQueue.sync {
+                    results[index] = result
+                }
+            }
+            operationQueue.addOperation(operation)
+        }
+
+        let overallWait = completionGroup.wait(timeout: .now() + Self.overallDiscoveryTimeout)
+        if overallWait == .timedOut {
+            recordTrace("windowGroups overall timeout after \(Self.overallDiscoveryTimeout)s")
+        }
+
+        let groups = results.compactMap { $0 }.sorted {
             $0.snapshot.appName.localizedCaseInsensitiveCompare($1.snapshot.appName) == .orderedAscending
         }
 
@@ -140,15 +162,10 @@ final class WindowDiscoveryService {
                     lines.append("  cg[\(index)] windowID=\(snapshot.windowID) title='\(snapshot.title)' alpha=\(snapshot.alpha) bounds=\(snapshot.bounds) onscreen=\(snapshot.isOnscreen) spaces=[\(spaces)]")
                 }
 
-                let budget = BruteForceBudget(
-                    maxAttempts: Self.bruteForceTotalAttemptsLimit,
-                    deadline: DispatchTime.now() + Self.discoveryTimeBudget
-                )
                 if let group = runtimeGroup(
                     for: app,
                     targetBundleIdentifiers: targetBundleIdentifiers,
-                    screenRecordingGranted: screenRecordingGranted,
-                    budget: budget
+                    screenRecordingGranted: screenRecordingGranted
                 ) {
                     lines.append("Final entries: \(group.windows.count)")
                     for item in group.windows {
@@ -161,7 +178,7 @@ final class WindowDiscoveryService {
             } else {
                 let appElement = AXUIElementCreateApplication(pid)
                 configureMessagingTimeout(for: appElement)
-                let axWindows = collectWindowElements(from: appElement)
+                let axWindows = directWindowElements(from: appElement)
                 lines.append("Lightweight AX windows: \(axWindows.count)")
                 for (index, window) in axWindows.enumerated() {
                     let title = windowTitle(window, fallback: appName)
@@ -187,8 +204,7 @@ final class WindowDiscoveryService {
     private func timedRuntimeGroup(
         for app: NSRunningApplication,
         targetBundleIdentifiers: Set<String>,
-        screenRecordingGranted: Bool,
-        budget: BruteForceBudget
+        screenRecordingGranted: Bool
     ) -> RuntimeWindowGroup? {
         let group = DispatchGroup()
         var result: RuntimeWindowGroup?
@@ -197,8 +213,7 @@ final class WindowDiscoveryService {
             result = self.runtimeGroup(
                 for: app,
                 targetBundleIdentifiers: targetBundleIdentifiers,
-                screenRecordingGranted: screenRecordingGranted,
-                budget: budget
+                screenRecordingGranted: screenRecordingGranted
             )
             group.leave()
         }
@@ -217,21 +232,20 @@ final class WindowDiscoveryService {
     private func runtimeGroup(
         for app: NSRunningApplication,
         targetBundleIdentifiers: Set<String>,
-        screenRecordingGranted: Bool,
-        budget: BruteForceBudget
+        screenRecordingGranted: Bool
     ) -> RuntimeWindowGroup? {
         let bundleIdentifier = app.bundleIdentifier ?? "pid.\(app.processIdentifier)"
         let isTarget = targetBundleIdentifiers.contains(bundleIdentifier)
 
         if isTarget && screenRecordingGranted {
-            return crossSpaceRuntimeGroup(for: app, budget: budget)
+            return crossSpaceRuntimeGroup(for: app)
         }
         return lightweightRuntimeGroup(for: app)
     }
 
     // MARK: - Cross-Space Path
 
-    private func crossSpaceRuntimeGroup(for app: NSRunningApplication, budget: BruteForceBudget) -> RuntimeWindowGroup? {
+    private func crossSpaceRuntimeGroup(for app: NSRunningApplication) -> RuntimeWindowGroup? {
         let appName = app.localizedName ?? app.bundleIdentifier ?? "Unknown App"
         let bundleIdentifier = app.bundleIdentifier ?? "pid.\(app.processIdentifier)"
         let pid = app.processIdentifier
@@ -248,11 +262,9 @@ final class WindowDiscoveryService {
         for element in standardAXElements {
             guard let subrole = stringAttribute(kAXSubroleAttribute, from: element),
                   subrole == kAXStandardWindowSubrole else { continue }
-            let cgID = axCGWindowID(of: element)
-            if let cgID {
-                guard realIDs.contains(cgID), isAtLeastNormalLevel(cgID) else { continue }
-                guard seenCGIDs.insert(cgID).inserted else { continue }
-            }
+            guard let cgID = axCGWindowID(of: element) else { continue }
+            guard realIDs.contains(cgID), isAtLeastNormalLevel(cgID) else { continue }
+            guard seenCGIDs.insert(cgID).inserted else { continue }
             axEntries.append(makeWindowEntry(
                 element: element,
                 app: app,
@@ -268,46 +280,53 @@ final class WindowDiscoveryService {
             .map(\.windowID)
             .filter { !axKnownCGIDs.contains($0) }
 
-        // 3. Targeted brute-force for missing windows, respecting the global budget.
+        // 3. Targeted brute-force for missing windows, using a per-app budget.
+        // The previous global budget let slow non-target apps starve target apps,
+        // which is why Chrome/Finder sometimes only showed current-Space windows.
+        // Long-running browsers assign AX element IDs well beyond the old 0..<100
+        // range, so the scan limit has been raised and the search is performed in
+        // a single pass across all missing window IDs.
+        let perAppBudget = BruteForceBudget(
+            maxAttempts: Self.bruteForcePerMissingWindowLimit,
+            deadline: DispatchTime.now() + Self.bruteForcePerAppTimeBudget
+        )
+
         var bruteEntries: [WindowEntry] = []
         var bruteSeenCGIDs = Set<CGWindowID>()
+        var missingElementByCGID: [CGWindowID: AXUIElement] = [:]
+        var uncachedMissingIDs: [CGWindowID] = []
 
         for missingID in missingCGIDs {
-            guard budget.hasCapacity else { break }
             if let box = cachedBruteForceBox(pid: pid, cgWindowID: missingID) {
-                let element = box.element
-                if let cgID = axCGWindowID(of: element),
-                   cgID == missingID,
-                   realIDs.contains(cgID),
-                   isAtLeastNormalLevel(cgID),
-                   bruteSeenCGIDs.insert(cgID).inserted {
-                    bruteEntries.append(makeWindowEntry(
-                        element: element,
-                        app: app,
-                        cgID: cgID,
-                        source: .axBrute
-                    ))
-                }
-                continue
+                missingElementByCGID[missingID] = box.element
+            } else {
+                uncachedMissingIDs.append(missingID)
             }
+        }
 
-            if let element = bruteForceElement(
+        if !uncachedMissingIDs.isEmpty {
+            let foundElements = bruteForceElements(
                 for: pid,
-                targetCGID: missingID,
+                targetCGIDs: Set(uncachedMissingIDs),
                 realIDs: realIDs,
-                budget: budget
-            ) {
-                setCachedBruteForceBox(pid: pid, cgWindowID: missingID, box: AXElementBox(element: element))
-                if let cgID = axCGWindowID(of: element),
-                   bruteSeenCGIDs.insert(cgID).inserted {
-                    bruteEntries.append(makeWindowEntry(
-                        element: element,
-                        app: app,
-                        cgID: cgID,
-                        source: .axBrute
-                    ))
-                }
+                budget: perAppBudget
+            )
+            for (cgID, element) in foundElements {
+                missingElementByCGID[cgID] = element
+                setCachedBruteForceBox(pid: pid, cgWindowID: cgID, box: AXElementBox(element: element))
             }
+        }
+
+        for (cgID, element) in missingElementByCGID {
+            guard realIDs.contains(cgID),
+                  isAtLeastNormalLevel(cgID),
+                  bruteSeenCGIDs.insert(cgID).inserted else { continue }
+            bruteEntries.append(makeWindowEntry(
+                element: element,
+                app: app,
+                cgID: cgID,
+                source: .axBrute
+            ))
         }
 
         // 4. Combine AX entries and deduplicate by CGWindowID.
@@ -327,6 +346,10 @@ final class WindowDiscoveryService {
             if isOnActiveSpace(snapshot.windowID, activeSpaceIDs: activeSpaces) {
                 continue
             }
+            // Windows whose Space list cannot be resolved are usually transient
+            // overlays rather than real, focusable windows.
+            let spaces = cgsSpaces(for: snapshot.windowID)
+            guard !spaces.isEmpty else { continue }
             cgOnlyEntries.append(WindowEntry(
                 element: nil,
                 cgID: snapshot.windowID,
@@ -368,7 +391,11 @@ final class WindowDiscoveryService {
         let appElement = AXUIElementCreateApplication(pid)
         configureMessagingTimeout(for: appElement)
 
-        let axWindows = collectWindowElements(from: appElement)
+        // For non-target apps we only need current-Space windows. Use the same
+        // direct AX enumeration the cross-space path uses instead of the heavy
+        // AX tree traversal, which was timing out on many apps and starving
+        // the global brute-force budget.
+        let axWindows = directWindowElements(from: appElement)
         guard !axWindows.isEmpty else { return nil }
 
         let runtimeItems = axWindows.compactMap { axWindow -> RuntimeWindowItem? in
@@ -395,12 +422,12 @@ final class WindowDiscoveryService {
 
     // MARK: - Brute-Force Discovery
 
-    private func bruteForceElement(
+    private func bruteForceElements(
         for pid: pid_t,
-        targetCGID: CGWindowID,
+        targetCGIDs: Set<CGWindowID>,
         realIDs: Set<CGWindowID>,
         budget: BruteForceBudget
-    ) -> AXUIElement? {
+    ) -> [CGWindowID: AXUIElement] {
         var token = Data(count: 20)
         var pidValue = pid
         token.replaceSubrange(0..<4, with: withUnsafeBytes(of: &pidValue) { Data($0) })
@@ -410,8 +437,13 @@ final class WindowDiscoveryService {
         token.replaceSubrange(8..<12, with: withUnsafeBytes(of: &magic) { Data($0) })
 
         let limit = UInt64(Self.bruteForcePerMissingWindowLimit)
+        var remainingTargets = targetCGIDs
+        var results: [CGWindowID: AXUIElement] = [:]
+
         for axId: AXUIElementID in 0..<limit {
+            guard !remainingTargets.isEmpty else { break }
             guard budget.consume() else { break }
+
             var idValue = axId
             var mutableToken = token
             mutableToken.replaceSubrange(12..<20, with: withUnsafeBytes(of: &idValue) { Data($0) })
@@ -423,14 +455,16 @@ final class WindowDiscoveryService {
                 continue
             }
             guard let cgID = axCGWindowID(of: element),
-                  cgID == targetCGID,
+                  remainingTargets.contains(cgID),
                   realIDs.contains(cgID),
                   isAtLeastNormalLevel(cgID) else {
                 continue
             }
-            return element
+            results[cgID] = element
+            remainingTargets.remove(cgID)
         }
-        return nil
+
+        return results
     }
 
     // MARK: - Cache
@@ -595,35 +629,6 @@ final class WindowDiscoveryService {
         }
     }
 
-    private func collectWindowElements(from appElement: AXUIElement) -> [AXUIElement] {
-        let directWindows = elementArrayAttribute(kAXWindowsAttribute, from: appElement).filter(isUsableWindow)
-        let traversal = AccessibilityElementTraversal(
-            maxDepth: 12,
-            maxVisitedCount: 4_096,
-            elementKey: { Int(CFHash($0)) },
-            childElements: { [self] element in
-                descendantElements(of: element)
-            },
-            isWindowElement: { [self] element in
-                isUsableWindow(element)
-            }
-        )
-        return traversal.collectWindows(root: appElement, seedElements: directWindows)
-    }
-
-    private func descendantElements(of element: AXUIElement) -> [AXUIElement] {
-        let collector = AccessibilityAttributeElementCollector(
-            attributeNames: { _ in
-                Self.preferredTraversalAttributes
-            },
-            childElements: { [self] target, attribute in
-                elementArrayAttribute(attribute, from: target)
-            },
-            elementKey: { Int(CFHash($0)) }
-        )
-        return collector.collectChildren(from: element)
-    }
-
     private func isUsableWindow(_ window: AXUIElement) -> Bool {
         let role: WindowRole?
         var roleValue: CFTypeRef?
@@ -683,20 +688,6 @@ final class WindowDiscoveryService {
     private func configureMessagingTimeout(for element: AXUIElement) {
         AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
     }
-
-    private static let preferredTraversalAttributes = [
-        kAXWindowsAttribute as String,
-        kAXChildrenAttribute as String,
-        "AXChildrenInNavigationOrder",
-        "AXVisibleChildren",
-        kAXFocusedWindowAttribute as String,
-        kAXMainWindowAttribute as String,
-        "AXContents",
-        "AXTabs",
-        "AXSheets",
-        "AXExtrasMenuBar",
-        "AXMinimizedWindows"
-    ]
 
     // MARK: - ID Generation
 
@@ -818,81 +809,3 @@ private extension WindowRole {
     }
 }
 
-private struct AccessibilityElementTraversal<Element> {
-    let maxDepth: Int
-    let maxVisitedCount: Int
-    let elementKey: (Element) -> Int
-    let childElements: (Element) -> [Element]
-    let isWindowElement: (Element) -> Bool
-
-    func collectWindows(root: Element, seedElements: [Element]) -> [Element] {
-        var windows = [Element]()
-        var seenWindowKeys = Set<Int>()
-
-        func appendWindow(_ element: Element) {
-            let key = elementKey(element)
-            if seenWindowKeys.insert(key).inserted {
-                windows.append(element)
-            }
-        }
-
-        seedElements.forEach(appendWindow)
-
-        var queue = childElements(root).map {
-            AccessibilityTraversalQueueItem(element: $0, depth: 1)
-        }
-        var cursor = 0
-        var seenElementKeys: Set<Int> = [elementKey(root)]
-
-        while cursor < queue.count, seenElementKeys.count < maxVisitedCount {
-            let item = queue[cursor]
-            cursor += 1
-
-            let key = elementKey(item.element)
-            if !seenElementKeys.insert(key).inserted {
-                continue
-            }
-
-            if isWindowElement(item.element) {
-                appendWindow(item.element)
-            }
-
-            guard item.depth < maxDepth else {
-                continue
-            }
-
-            for child in childElements(item.element) {
-                queue.append(AccessibilityTraversalQueueItem(element: child, depth: item.depth + 1))
-            }
-        }
-
-        return windows
-    }
-}
-
-private struct AccessibilityTraversalQueueItem<Element> {
-    let element: Element
-    let depth: Int
-}
-
-private struct AccessibilityAttributeElementCollector<Element, Attribute: Hashable> {
-    let attributeNames: (Element) -> [Attribute]
-    let childElements: (Element, Attribute) -> [Element]
-    let elementKey: (Element) -> Int
-
-    func collectChildren(from element: Element) -> [Element] {
-        var children = [Element]()
-        var seen = Set<Int>()
-
-        for attribute in attributeNames(element) {
-            for child in childElements(element, attribute) {
-                let key = elementKey(child)
-                if seen.insert(key).inserted {
-                    children.append(child)
-                }
-            }
-        }
-
-        return children
-    }
-}

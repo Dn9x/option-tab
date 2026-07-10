@@ -63,9 +63,6 @@ struct WindowRaiser {
     // MARK: - Hybrid Path
 
     private static func performHybridRaise(elementBox: AXElementBox, cgWindowID: CGWindowID, pid: pid_t) {
-        // Ensure the SkyLight connection is initialized before any SLPS calls.
-        _ = CGS_CONNECTION
-
         guard let app = NSRunningApplication(processIdentifier: pid) else {
             recordRaiseTrace("hybrid no app pid=\(pid) cgID=\(cgWindowID)")
             return
@@ -89,17 +86,15 @@ struct WindowRaiser {
         let raised = AXUIElementPerformAction(elementBox.element, kAXRaiseAction as CFString)
         recordRaiseTrace("hybrid AXRaise pid=\(pid) cgID=\(cgWindowID) result=\(raised.rawValue)")
 
-        DispatchQueue.main.async {
-            app.activate()
-            recordRaiseTrace("hybrid app.activate pid=\(pid) cgID=\(cgWindowID)")
-        }
+        // Do NOT call app.activate() here. The SLPS+AX sequence above is sufficient
+        // on macOS 14+; app.activate() races with the focus hand-off and can leave
+        // the destination window greyed out or snap focus back to the previous app.
+        _ = app
     }
 
     // MARK: - SLPS-Only Fallback
 
     private static func performSLPSOnlyRaise(cgWindowID: CGWindowID, pid: pid_t) {
-        _ = CGS_CONNECTION
-
         guard let app = NSRunningApplication(processIdentifier: pid) else {
             recordRaiseTrace("slpsOnly no app pid=\(pid) cgID=\(cgWindowID)")
             return
@@ -119,10 +114,8 @@ struct WindowRaiser {
         recordRaiseTrace("slpsOnly _SLPSSetFrontProcessWithOptions pid=\(pid) cgID=\(cgWindowID) result=\(frontResult.rawValue)")
         postMakeKeyWindowEvents(psn: &psn, cgWindowID: cgWindowID)
 
-        DispatchQueue.main.async {
-            app.activate()
-            recordRaiseTrace("slpsOnly app.activate pid=\(pid) cgID=\(cgWindowID)")
-        }
+        // app.activate() is intentionally omitted here as well; see the hybrid path.
+        _ = app
     }
 
     // MARK: - Make-Key Event Payload

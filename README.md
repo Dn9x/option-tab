@@ -16,7 +16,9 @@ The app is created at:
 dist/Option-tab.app
 ```
 
-The build script signs the app bundle with a local ad-hoc signature. Grant macOS permissions after building the final app you plan to run.
+The build script signs the app bundle. If you have an Apple Developer / Mac Developer / Developer ID certificate, the script will use it automatically; otherwise it falls back to a local self-signed certificate stored in `.build/option-tab-codesign.keychain`.
+
+> **Important:** On macOS 14.6+ (especially Sequoia), Screen Recording permissions are tied to the app's code identity. A self-signed certificate has no Apple Team ID, so macOS falls back to binding the grant to the binary's CDHash. Every rebuild changes the CDHash, which means you may have to re-grant Screen Recording after each build. An Apple Developer / Developer ID certificate provides a stable Team ID and avoids this.
 
 For a stable local install path:
 
@@ -32,6 +34,8 @@ This installs:
 
 Grant macOS permissions to this installed app.
 
+> **Distributing the app:** A local self-signed certificate is fine for personal development, but recipients will see Gatekeeper warnings and will have to re-grant Screen Recording (and possibly Accessibility). To distribute without these issues, sign with a real Apple Developer / Developer ID certificate.
+
 ## Permissions
 
 macOS requires privacy permissions for this app:
@@ -40,6 +44,8 @@ macOS requires privacy permissions for this app:
 - Screen Recording (optional, enables cross-Space window discovery)
 
 Open `dist/Option-tab.app` once, then grant the permissions in System Settings > Privacy & Security. Relaunch the app after granting permissions.
+
+Permissions are tied to the app's code identity. If you rebuild with ad-hoc signing (`codesign --sign -`) or a self-signed certificate with no Apple Team ID, macOS may treat each build as a different program and you will have to re-grant Screen Recording. Use an Apple Developer / Developer ID certificate, or be prepared to re-grant Screen Recording after each build.
 
 The menu bar item `⌥⇥` also includes shortcuts to open the Accessibility and Screen Recording settings panes.
 
