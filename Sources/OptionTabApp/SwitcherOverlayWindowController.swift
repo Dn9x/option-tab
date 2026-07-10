@@ -11,6 +11,8 @@ final class SwitcherOverlayWindowController {
     private var selectionStep = 0
     private var animationSequence = SelectionAnimationSequence()
 
+    var currentPanel: NSPanel? { panel }
+
     func show(items: [VisibleWindowItem], runtimeItems: [Int: RuntimeWindowItem], selectedWindowID: Int?) {
         let panel = panel ?? makePanel()
         self.panel = panel

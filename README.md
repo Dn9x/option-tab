@@ -37,12 +37,11 @@ Grant macOS permissions to this installed app.
 macOS requires privacy permissions for this app:
 
 - Accessibility (required)
-- Input Monitoring (required)
 - Screen Recording (optional, enables cross-Space window discovery)
 
 Open `dist/Option-tab.app` once, then grant the permissions in System Settings > Privacy & Security. Relaunch the app after granting permissions.
 
-The menu bar item `⌥⇥` also includes shortcuts to open the Accessibility, Input Monitoring, and Screen Recording settings panes.
+The menu bar item `⌥⇥` also includes shortcuts to open the Accessibility and Screen Recording settings panes.
 
 ## Cross-Space window discovery
 

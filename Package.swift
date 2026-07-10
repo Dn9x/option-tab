@@ -18,6 +18,7 @@ let package = Package(
             dependencies: ["OptionTabCore"],
             linkerSettings: [
                 .linkedFramework("ApplicationServices"),
+                .linkedFramework("Carbon"),
                 .linkedFramework("CoreGraphics"),
                 .linkedFramework("SkyLight"),
                 .unsafeFlags(["-F", "/System/Library/PrivateFrameworks"])

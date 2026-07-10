@@ -18,7 +18,7 @@ if CommandLine.arguments.contains("--diagnose-windows") {
     )
     let diagnostics = RuntimeDiagnostics(
         accessibilityTrusted: trusted,
-        eventTapAvailable: EventTapController.canCreateEventTapForDiagnostics(),
+        eventTapAvailable: false,
         bundleIdentifier: Bundle.main.bundleIdentifier ?? "unknown",
         bundlePath: Bundle.main.bundlePath,
         visibleWindowCount: visibleItems.count

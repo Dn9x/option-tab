@@ -8,17 +8,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let windowDiscoveryService = WindowDiscoveryService()
     private let windowRaiser = WindowRaiser()
     private let model = WindowSwitchingModel()
-    private let eventPolicy = SwitcherEventPolicy()
     private let overlay = SwitcherOverlayWindowController()
     private let sessionPreparationQueue = DispatchQueue(label: "local.option-tab.session-preparation")
     private let eventTraceQueue = DispatchQueue(label: "local.option-tab.event-trace")
-    private var eventTap: EventTapController?
-    private var eventTapStarted = false
-    private var lastKeyEvent = "none"
-    private var lastDecision = "none"
+    private let hotKeyService = HotKeyService()
+    private let optionKeyMonitor = OptionKeyMonitor()
+    private let eventMonitorService = EventMonitorService()
+
     private var statusItem: NSStatusItem?
     private var permissionRetryTimer: Timer?
     private var hasShownPermissionWarning = false
+    private var hotKeyRegistered = false
+
     private var activeSession: WindowSwitchingSession?
     private var isPreparingSession = false
     private var preparationGeneration = 0
@@ -26,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var finishWhenPrepared = false
     private var cancelWhenPrepared = false
     private var runtimeItemsByWindowID: [Int: RuntimeWindowItem] = [:]
+    private var lastDecision = "none"
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installStatusItem()
@@ -38,13 +40,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         try? FileManager.default.removeItem(atPath: "/tmp/option-tab-post-delivery-trace.log")
         try? FileManager.default.removeItem(atPath: "/tmp/option-tab-animation-trace.log")
 
-        let tap = EventTapController(capturesNavigationEvents: true) { [weak self] event in
-            self?.handle(event) ?? .passThrough
-        }
-        eventTap = tap
-
-        startEventTapIfPossible(showWarning: true)
+        wireHotKeyService()
+        wireEventMonitorService()
+        optionKeyMonitor.start()
+        startHotKeyIfPossible(showWarning: true)
     }
+
+    // MARK: - Status Bar
 
     private func installStatusItem() {
         let item: NSStatusItem
@@ -61,13 +63,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(NSMenuItem(title: "Option-tab is running", action: nil, keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
         menu.addItem(screenRecordingStatusItem())
-        menu.addItem(NSMenuItem(title: "Request Screen Recording", action: #selector(requestScreenRecording), keyEquivalent: ""))
+        if !permissionsMonitor.isScreenRecordingGranted {
+            menu.addItem(NSMenuItem(title: "Request Screen Recording", action: #selector(requestScreenRecording), keyEquivalent: ""))
+        }
         menu.addItem(NSMenuItem(title: "Open Screen Recording Settings", action: #selector(openScreenRecordingSettings), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
         menu.addItem(crossSpaceTargetsMenuItem())
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "Open Accessibility Settings", action: #selector(openAccessibilitySettings), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "Open Input Monitoring Settings", action: #selector(openInputMonitoringSettings), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "Quit Option-tab", action: #selector(quit), keyEquivalent: "q"))
         item.menu = menu
@@ -148,10 +151,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         openSystemSettings(anchor: "Privacy_Accessibility")
     }
 
-    @objc private func openInputMonitoringSettings() {
-        openSystemSettings(anchor: "Privacy_ListenEvent")
-    }
-
     private func openSystemSettings(anchor: String) {
         guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") else {
             return
@@ -163,16 +162,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApplication.shared.terminate(nil)
     }
 
-    private func startEventTapIfPossible(showWarning: Bool) {
-        guard !eventTapStarted else {
+    // MARK: - Hotkey and Event Monitoring
+
+    private func wireHotKeyService() {
+        hotKeyService.onHotKeyPressed = { [weak self] in
+            DispatchQueue.main.async {
+                self?.handleOptionTab()
+            }
+        }
+        hotKeyService.onShiftHotKeyPressed = { [weak self] in
+            DispatchQueue.main.async {
+                self?.handleOptionShiftTab()
+            }
+        }
+    }
+
+    private func wireEventMonitorService() {
+        eventMonitorService.onOptionReleased = { [weak self] in
+            DispatchQueue.main.async {
+                self?.handleOptionReleased()
+            }
+        }
+        eventMonitorService.onTabPressed = { [weak self] in
+            DispatchQueue.main.async {
+                self?.advanceSelection()
+            }
+        }
+        eventMonitorService.onShiftTabPressed = { [weak self] in
+            DispatchQueue.main.async {
+                self?.retreatSelection()
+            }
+        }
+        eventMonitorService.onDownArrowPressed = { [weak self] in
+            DispatchQueue.main.async {
+                self?.advanceSelection()
+            }
+        }
+        eventMonitorService.onUpArrowPressed = { [weak self] in
+            DispatchQueue.main.async {
+                self?.retreatSelection()
+            }
+        }
+        eventMonitorService.onEscapePressed = { [weak self] in
+            DispatchQueue.main.async {
+                self?.cancelSelection()
+            }
+        }
+        eventMonitorService.onClickOutsideOverlay = { [weak self] in
+            DispatchQueue.main.async {
+                self?.cancelSelection()
+            }
+        }
+    }
+
+    private func startHotKeyIfPossible(showWarning: Bool) {
+        guard !hotKeyRegistered else {
             writeRuntimeDiagnostics(includeWindowReport: false)
             return
         }
 
-        eventTapStarted = eventTap?.start() ?? false
+        hotKeyRegistered = hotKeyService.register()
         writeRuntimeDiagnostics(includeWindowReport: false)
 
-        if eventTapStarted {
+        if hotKeyRegistered {
             permissionRetryTimer?.invalidate()
             permissionRetryTimer = nil
             return
@@ -188,110 +240,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func schedulePermissionRetry() {
         guard permissionRetryTimer == nil else { return }
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
-            self?.startEventTapIfPossible(showWarning: false)
+            self?.startHotKeyIfPossible(showWarning: false)
         }
         timer.tolerance = 0.3
         permissionRetryTimer = timer
         RunLoop.main.add(timer, forMode: .common)
     }
 
-    private func handle(_ event: SwitcherKeyEvent) -> SwitcherEventResult {
-        lastKeyEvent = String(describing: event)
-        let hasSwitcherWork = activeSession != nil || isPreparingSession
-        let decision = eventPolicy.decision(for: event, hasActiveSession: hasSwitcherWork)
-        lastDecision = String(describing: decision)
-        recordEventTrace(event: event, decision: decision, hasSwitcherWork: hasSwitcherWork)
-
-        switch decision {
-        case .startOrAdvance:
-            return enqueueOptionTab()
-        case .advance:
-            return enqueueSelectionMove(offset: 1)
-        case .retreat:
-            return enqueueSelectionMove(offset: -1)
-        case .consume:
-            return .consume
-        case .finishSelection:
-            return enqueueFinishSelection()
-        case .cancelSelection:
-            return enqueueCancelSelection()
-        case .passThrough:
-            return .passThrough
-        }
-    }
-
-    private func enqueueOptionTab() -> SwitcherEventResult {
+    private func handleOptionTab() {
         if activeSession != nil {
-            DispatchQueue.main.async { [weak self] in
-                self?.advanceSelection()
-            }
-            return .consume
+            advanceSelection()
+            return
         }
 
         if isPreparingSession {
             queuedSelectionOffset += 1
             lastDecision = "queuedAdvanceWhilePreparing:\(queuedSelectionOffset)"
-            return .consume
+            return
         }
 
         startPreparingSession()
-        return .consume
     }
 
-    private func enqueueSelectionMove(offset: Int) -> SwitcherEventResult {
+    private func handleOptionShiftTab() {
         if activeSession != nil {
-            DispatchQueue.main.async { [weak self] in
-                if offset > 0 {
-                    self?.advanceSelection()
-                } else {
-                    self?.retreatSelection()
-                }
-            }
-            return .consume
+            retreatSelection()
+            return
         }
 
         if isPreparingSession {
-            queuedSelectionOffset += offset
-            lastDecision = "queuedMoveWhilePreparing:\(queuedSelectionOffset)"
-            return .consume
+            queuedSelectionOffset -= 1
+            lastDecision = "queuedRetreatWhilePreparing:\(queuedSelectionOffset)"
+            return
         }
 
-        return .passThrough
+        // Start a session and then select the last item.
+        startPreparingSession()
+        queuedSelectionOffset = -1
     }
 
-    private func enqueueFinishSelection() -> SwitcherEventResult {
+    private func handleOptionReleased() {
         if activeSession != nil {
-            DispatchQueue.main.async { [weak self] in
-                self?.finishSelection()
-            }
-            return .consume
+            finishSelection()
+            return
         }
 
         if isPreparingSession {
             finishWhenPrepared = true
             lastDecision = "finishQueuedWhilePreparing"
-            return .consume
         }
-
-        return .passThrough
     }
 
-    private func enqueueCancelSelection() -> SwitcherEventResult {
-        if activeSession != nil {
-            DispatchQueue.main.async { [weak self] in
-                self?.cancelSelection()
-            }
-            return .consume
-        }
-
-        if isPreparingSession {
-            cancelWhenPrepared = true
-            lastDecision = "cancelQueuedWhilePreparing"
-            return .consume
-        }
-
-        return .passThrough
-    }
+    // MARK: - Session Lifecycle
 
     private func startPreparingSession() {
         isPreparingSession = true
@@ -348,6 +348,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         activeSession = session
         overlay.show(items: session.items, runtimeItems: runtimeItemsByWindowID, selectedWindowID: session.selected?.window.id)
+        eventMonitorService.overlayPanel = overlay.currentPanel
+        eventMonitorService.start()
         lastDecision = "shown:\(session.items.count)"
 
         let shouldFinish = finishWhenPrepared
@@ -361,32 +363,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         queuedSelectionOffset = 0
         finishWhenPrepared = false
         cancelWhenPrepared = false
-    }
-
-    private func recordEventTrace(event: SwitcherKeyEvent, decision: SwitcherEventDecision, hasSwitcherWork: Bool) {
-        guard event != .other else { return }
-        let line = [
-            Date().description,
-            "event=\(event)",
-            "decision=\(decision)",
-            "active=\(activeSession != nil)",
-            "preparing=\(isPreparingSession)",
-            "busy=\(hasSwitcherWork)",
-            "queuedOffset=\(queuedSelectionOffset)"
-        ].joined(separator: " ") + "\n"
-
-        eventTraceQueue.async {
-            let url = URL(fileURLWithPath: "/tmp/option-tab-event-trace.log")
-            guard let data = line.data(using: .utf8) else { return }
-            if FileManager.default.fileExists(atPath: url.path),
-               let handle = try? FileHandle(forWritingTo: url) {
-                _ = try? handle.seekToEnd()
-                try? handle.write(contentsOf: data)
-                try? handle.close()
-            } else {
-                try? data.write(to: url)
-            }
-        }
     }
 
     private func advanceSelection() {
@@ -412,6 +388,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        eventMonitorService.stop()
         overlay.hideImmediate(relinquishingKey: true)
         activeSession = nil
         runtimeItemsByWindowID.removeAll()
@@ -419,6 +396,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func cancelSelection() {
+        eventMonitorService.stop()
         overlay.hide()
         activeSession = nil
         runtimeItemsByWindowID.removeAll()
@@ -434,12 +412,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             timestamp: Date().description,
             processIdentifier: Int(ProcessInfo.processInfo.processIdentifier),
             accessibilityTrusted: AXIsProcessTrusted(),
-            eventTapAvailable: EventTapController.canCreateEventTapForDiagnostics(),
+            eventTapAvailable: hotKeyRegistered,
             bundleIdentifier: Bundle.main.bundleIdentifier ?? "unknown",
             bundlePath: Bundle.main.bundlePath,
             visibleWindowCount: -1,
-            eventTapStarted: eventTapStarted,
-            lastKeyEvent: lastKeyEvent,
+            eventTapStarted: hotKeyRegistered,
+            lastKeyEvent: "none",
             lastDecision: lastDecision
         )
         try? diagnostics.logText().write(
@@ -459,8 +437,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func showPermissionWarning() {
         let alert = NSAlert()
-        alert.messageText = "Option-tab needs Accessibility and Input Monitoring permissions"
-        alert.informativeText = "Open System Settings > Privacy & Security, grant permissions to this app, then launch it again."
+        alert.messageText = "Option-tab needs Accessibility permission"
+        alert.informativeText = "Open System Settings > Privacy & Security > Accessibility and grant permission to this app. Screen Recording is optional and unlocks cross-Space window discovery."
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Open Accessibility")
         alert.addButton(withTitle: "OK")
@@ -477,6 +455,9 @@ extension AppDelegate: PermissionsMonitorDelegate {
         screenRecordingGranted: Bool
     ) {
         installStatusItem()
+        if accessibilityGranted {
+            startHotKeyIfPossible(showWarning: false)
+        }
     }
 
     func permissionsMonitorScreenRecordingChanged(_ monitor: PermissionsMonitor) {
