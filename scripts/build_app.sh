@@ -21,6 +21,13 @@ rm -rf "$APP_DIR"
 mkdir -p "$MACOS_DIR"
 cp "$ROOT_DIR/.build/release/Option-tab" "$MACOS_DIR/Option-tab"
 
+# Generate app icon and status-bar icon assets.
+echo "Generating icon assets..."
+swift "$ROOT_DIR/scripts/generate_icons.swift" "$BUILD_DIR"
+mkdir -p "$CONTENTS_DIR/Resources"
+cp "$BUILD_DIR/AppIcon.icns" "$CONTENTS_DIR/Resources/AppIcon.icns"
+cp "$BUILD_DIR/status-bar-icon.png" "$CONTENTS_DIR/Resources/status-bar-icon.png"
+
 cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -40,6 +47,8 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
   <string>0.1.0</string>
   <key>CFBundleVersion</key>
   <string>1</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
   <key>LSUIElement</key>

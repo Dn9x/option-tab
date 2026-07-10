@@ -23,6 +23,7 @@ final class SwitcherOverlayWindowController {
         applyMetrics(to: content, itemCount: items.count, containerWidth: panelFrame.width)
         content.layoutSubtreeIfNeeded()
         panel.orderFrontRegardless()
+        panel.makeKey()
         select(windowID: selectedWindowID)
     }
 
@@ -241,13 +242,16 @@ final class SwitcherItemView: NSView {
     var isSelected = false {
         didSet {
             layer?.backgroundColor = isSelected
-                ? NSColor.white.withAlphaComponent(0.18).cgColor
+                ? NSColor.controlAccentColor.withAlphaComponent(0.35).cgColor
+                : NSColor.black.withAlphaComponent(0.35).cgColor
+            layer?.borderColor = isSelected
+                ? NSColor.controlAccentColor.withAlphaComponent(0.6).cgColor
                 : NSColor.white.withAlphaComponent(0.08).cgColor
-            titleLabel.textColor = isSelected ? .white : NSColor.white.withAlphaComponent(0.92)
+            titleLabel.textColor = isSelected ? .white : NSColor.white.withAlphaComponent(0.95)
             appLabel.textColor = isSelected
-                ? NSColor.white.withAlphaComponent(0.92)
-                : NSColor.white.withAlphaComponent(0.7)
-            imageView.alphaValue = isSelected ? 1 : 0.92
+                ? NSColor.white.withAlphaComponent(0.95)
+                : NSColor.white.withAlphaComponent(0.75)
+            imageView.alphaValue = isSelected ? 1 : 0.95
         }
     }
 
@@ -256,9 +260,9 @@ final class SwitcherItemView: NSView {
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
         layer?.cornerRadius = 10
-        layer?.borderWidth = 0
-        layer?.borderColor = NSColor.clear.cgColor
-        layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
+        layer?.borderWidth = 0.5
+        layer?.borderColor = NSColor.white.withAlphaComponent(0.08).cgColor
+        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.35).cgColor
 
         imageView.image = icon
         imageView.imageScaling = .scaleProportionallyUpOrDown

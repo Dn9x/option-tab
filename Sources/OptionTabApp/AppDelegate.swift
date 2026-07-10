@@ -57,7 +57,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item = existing
         } else {
             item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-            item.button?.title = "⌥⇥"
+            item.button?.title = ""
+            if let icon = NSImage(named: "status-bar-icon") ?? NSImage(contentsOfFile: Bundle.main.path(forResource: "status-bar-icon", ofType: "png") ?? "") {
+                icon.isTemplate = true
+                item.button?.image = icon
+            } else {
+                item.button?.title = "⌥⇥"
+            }
             item.button?.toolTip = "Option+Tab window switcher. Cross-Space discovery uses Screen Recording permission for whitelisted apps."
             statusItem = item
         }
@@ -283,8 +289,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         if isPreparingSession {
-            queuedSelectionOffset += 1
-            lastDecision = "queuedAdvanceWhilePreparing:\(queuedSelectionOffset)"
+            // Ignore Tab presses while the overlay is still being prepared. This
+            // prevents the selection from jumping to the middle when the user
+            // holds Option and taps Tab repeatedly before the overlay appears.
             return
         }
 
