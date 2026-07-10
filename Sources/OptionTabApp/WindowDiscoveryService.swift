@@ -15,7 +15,7 @@ final class WindowDiscoveryService {
     private static let messagingTimeout: Float = 0.2
     private static let runtimeGroupTimeout: TimeInterval = 1.5
     private static let slowAppCooldown: TimeInterval = 8
-    private static let bruteForcePerMissingWindowLimit = 2000
+    private static let bruteForcePerMissingWindowLimit = 10000
     private static let bruteForcePerAppTimeBudget: TimeInterval = 1.0
     private static let bruteForceCacheTTL: TimeInterval = 0.5
     private static let overallDiscoveryTimeout: TimeInterval = 2.5
@@ -280,6 +280,8 @@ final class WindowDiscoveryService {
             .map(\.windowID)
             .filter { !axKnownCGIDs.contains($0) }
 
+        recordTrace("crossSpace axStandard=\(standardAXElements.count) cgSnapshots=\(cgSnapshots.count) missing=\(missingCGIDs.count) app=\(appName) pid=\(pid)")
+
         // 3. Targeted brute-force for missing windows, using a per-app budget.
         // The previous global budget let slow non-target apps starve target apps,
         // which is why Chrome/Finder sometimes only showed current-Space windows.
@@ -315,6 +317,9 @@ final class WindowDiscoveryService {
                 missingElementByCGID[cgID] = element
                 setCachedBruteForceBox(pid: pid, cgWindowID: cgID, box: AXElementBox(element: element))
             }
+            recordTrace("crossSpace bruteForce found=\(foundElements.count)/\(uncachedMissingIDs.count) app=\(appName) pid=\(pid)")
+        } else {
+            recordTrace("crossSpace bruteForce cachedAll=\(missingCGIDs.count) app=\(appName) pid=\(pid)")
         }
 
         for (cgID, element) in missingElementByCGID {
@@ -337,19 +342,25 @@ final class WindowDiscoveryService {
         let activeSpaces = currentActiveSpaceIDs()
         let appIsHidden = app.isHidden
         var cgOnlyEntries: [WindowEntry] = []
+        var filteredReasons: [CGWindowID: String] = [:]
         for snapshot in cgSnapshots where !knownCGIDs.contains(snapshot.windowID) {
             if isGhostWindow(snapshot, activeSpaceIDs: activeSpaces, appIsHidden: appIsHidden) {
+                filteredReasons[snapshot.windowID] = "ghost"
                 continue
             }
             // Active-Space windows should be visible to AX. If we only have a CG entry
             // on the active Space, it is almost always a phantom/preview and should be dropped.
             if isOnActiveSpace(snapshot.windowID, activeSpaceIDs: activeSpaces) {
+                filteredReasons[snapshot.windowID] = "activeSpacePhantom"
                 continue
             }
             // Windows whose Space list cannot be resolved are usually transient
             // overlays rather than real, focusable windows.
             let spaces = cgsSpaces(for: snapshot.windowID)
-            guard !spaces.isEmpty else { continue }
+            guard !spaces.isEmpty else {
+                filteredReasons[snapshot.windowID] = "noSpaces"
+                continue
+            }
             cgOnlyEntries.append(WindowEntry(
                 element: nil,
                 cgID: snapshot.windowID,
@@ -360,6 +371,8 @@ final class WindowDiscoveryService {
         }
 
         let allEntries = combinedAX + cgOnlyEntries
+        let filteredDesc = filteredReasons.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
+        recordTrace("crossSpace combined ax=\(axEntries.count) brute=\(bruteEntries.count) cgOnly=\(cgOnlyEntries.count) filtered=[\(filteredDesc)] final=\(allEntries.count) app=\(appName) pid=\(pid)")
         guard !allEntries.isEmpty else { return nil }
 
         let runtimeItems = allEntries.map { entry in
