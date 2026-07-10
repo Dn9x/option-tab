@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var activeSession: WindowSwitchingSession?
     private var isPreparingSession = false
     private var preparationGeneration = 0
+    private var preparationStartTime: Date?
     private var queuedSelectionOffset = 0
     private var finishWhenPrepared = false
     private var cancelWhenPrepared = false
@@ -43,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         wireHotKeyService()
         wireEventMonitorService()
+        wireOptionKeyMonitor()
         optionKeyMonitor.start()
         startHotKeyIfPossible(showWarning: true)
     }
@@ -204,6 +206,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.retreatSelection()
             }
         }
+        eventMonitorService.onLeftArrowPressed = { [weak self] in
+            DispatchQueue.main.async {
+                self?.retreatSelection()
+            }
+        }
+        eventMonitorService.onRightArrowPressed = { [weak self] in
+            DispatchQueue.main.async {
+                self?.advanceSelection()
+            }
+        }
         eventMonitorService.onEscapePressed = { [weak self] in
             DispatchQueue.main.async {
                 self?.cancelSelection()
@@ -246,6 +258,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         timer.tolerance = 0.3
         permissionRetryTimer = timer
         RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func wireOptionKeyMonitor() {
+        optionKeyMonitor.onOptionPressed = { [weak self] in
+            DispatchQueue.main.async {
+                self?.handleOptionPressed()
+            }
+        }
+    }
+
+    private func handleOptionPressed() {
+        // Pre-warm window discovery as soon as Option is held, so that the overlay
+        // can appear instantly when Tab is pressed. Avoid redundant work if a session
+        // is already active or being prepared.
+        guard activeSession == nil, !isPreparingSession else { return }
+        startPreparingSession()
     }
 
     private func handleOptionTab() {
@@ -300,6 +328,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         finishWhenPrepared = false
         cancelWhenPrepared = false
         preparationGeneration += 1
+        preparationStartTime = Date()
         let generation = preparationGeneration
         lastDecision = "preparing"
 
@@ -353,7 +382,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         eventMonitorService.start()
         lastDecision = "shown:\(session.items.count)"
 
-        let shouldFinish = finishWhenPrepared
+        // If the user released Option while enumeration was still running, finish
+        // immediately so a single Option+Tab press reliably switches windows.
+        let optionReleasedDuringPreparation = optionKeyMonitor.consumeReleaseAfter(self.preparationStartTime ?? Date.distantPast)
+        let shouldFinish = finishWhenPrepared || optionReleasedDuringPreparation
         clearPreparationState()
         if shouldFinish {
             finishSelection()
@@ -364,6 +396,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         queuedSelectionOffset = 0
         finishWhenPrepared = false
         cancelWhenPrepared = false
+        preparationStartTime = nil
     }
 
     private func advanceSelection() {

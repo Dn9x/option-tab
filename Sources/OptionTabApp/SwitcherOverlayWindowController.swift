@@ -101,14 +101,15 @@ final class SwitcherOverlayWindowController {
         container.layer?.backgroundColor = NSColor.clear.cgColor
 
         let blur = RoundedVisualEffectView()
-        blur.material = .underWindowBackground
+        blur.material = .hudWindow
         blur.blendingMode = .behindWindow
         blur.state = .active
         blur.translatesAutoresizingMaskIntoConstraints = false
         blur.wantsLayer = true
-        blur.cornerRadius = 16
-        blur.layer?.borderWidth = 0
-        blur.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.28).cgColor
+        blur.cornerRadius = 18
+        blur.layer?.borderWidth = 0.5
+        blur.layer?.borderColor = NSColor.white.withAlphaComponent(0.15).cgColor
+        blur.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.22).cgColor
         blurView = blur
 
         let highlight = SelectionHighlightView()
@@ -240,8 +241,8 @@ final class SwitcherItemView: NSView {
     var isSelected = false {
         didSet {
             layer?.backgroundColor = isSelected
-                ? NSColor.black.withAlphaComponent(0.28).cgColor
-                : NSColor.black.withAlphaComponent(0.20).cgColor
+                ? NSColor.white.withAlphaComponent(0.18).cgColor
+                : NSColor.white.withAlphaComponent(0.08).cgColor
             titleLabel.textColor = isSelected ? .white : NSColor.white.withAlphaComponent(0.92)
             appLabel.textColor = isSelected
                 ? NSColor.white.withAlphaComponent(0.92)
@@ -257,7 +258,7 @@ final class SwitcherItemView: NSView {
         layer?.cornerRadius = 10
         layer?.borderWidth = 0
         layer?.borderColor = NSColor.clear.cgColor
-        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.20).cgColor
+        layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
 
         imageView.image = icon
         imageView.imageScaling = .scaleProportionallyUpOrDown
@@ -310,11 +311,15 @@ final class SwitcherItemView: NSView {
         widthConstraint?.constant = width
         heightConstraint?.constant = height
 
-        let iconSize = max(24, min(42, width * 0.38))
+        let iconSize = max(24, min(64, width * 0.42))
         iconWidthConstraint?.constant = iconSize
         iconHeightConstraint?.constant = iconSize
         titleWidthConstraint?.constant = max(28, width - 20)
         appWidthConstraint?.constant = max(28, width - 20)
+
+        let scale = width / 124.0
+        titleLabel.font = .systemFont(ofSize: max(9, min(15, 12 * scale)), weight: .medium)
+        appLabel.font = .systemFont(ofSize: max(8, min(12, 10 * scale)), weight: .regular)
     }
 
     private func recordAnimationTrace(_ animation: SelectionAnimation) {

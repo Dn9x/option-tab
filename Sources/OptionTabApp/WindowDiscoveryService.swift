@@ -17,7 +17,7 @@ final class WindowDiscoveryService {
     private static let slowAppCooldown: TimeInterval = 8
     private static let bruteForcePerMissingWindowLimit = 10000
     private static let bruteForcePerAppTimeBudget: TimeInterval = 1.0
-    private static let bruteForceCacheTTL: TimeInterval = 0.5
+    private static let bruteForceCacheTTL: TimeInterval = 15.0
     private static let overallDiscoveryTimeout: TimeInterval = 2.5
 
     // MARK: - State

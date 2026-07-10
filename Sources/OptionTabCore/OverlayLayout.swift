@@ -58,8 +58,9 @@ public struct OverlayLayout: Sendable {
             ?? screens.first
             ?? ScreenFrame(x: 0, y: 0, width: 1280, height: 800)
 
-        let width = min(max(Double(itemCount) * 136 + 36, 320), min(screen.width - 80, 920))
-        let height = 178.0
+        let metrics = itemMetrics(itemCount: itemCount, containerWidth: screen.width - 80)
+        let width = max(240, metrics.totalContentWidth)
+        let height = metrics.itemHeight + 50
 
         return OverlayFrame(
             x: screen.midX - width / 2,
@@ -73,11 +74,19 @@ public struct OverlayLayout: Sendable {
         let count = max(itemCount, 1)
         let horizontalInset = 18.0
         let spacing = itemCount > 10 ? 8.0 : 12.0
-        let available = max(containerWidth - horizontalInset * 2 - spacing * Double(max(count - 1, 0)), 1)
-        let itemWidth = min(124.0, available / Double(count))
+        let maxItemWidth = 140.0
+        let minItemWidth = 64.0
+        let maxItemHeight = 140.0
+        let minItemHeight = 72.0
+
+        let maxAvailable = max(containerWidth - horizontalInset * 2 - spacing * Double(max(count - 1, 0)), 1)
+        let idealItemWidth = min(maxItemWidth, maxAvailable / Double(count))
+        let itemWidth = max(minItemWidth, idealItemWidth)
+        let itemHeight = max(minItemHeight, min(maxItemHeight, itemWidth * 0.95 + 24))
+
         return OverlayItemMetrics(
             itemWidth: itemWidth,
-            itemHeight: 128.0,
+            itemHeight: itemHeight,
             spacing: spacing,
             horizontalInset: horizontalInset,
             totalContentWidth: horizontalInset * 2 + itemWidth * Double(count) + spacing * Double(max(count - 1, 0))

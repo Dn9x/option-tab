@@ -12,6 +12,8 @@ final class EventMonitorService {
     var onShiftTabPressed: (() -> Void)?
     var onDownArrowPressed: (() -> Void)?
     var onUpArrowPressed: (() -> Void)?
+    var onLeftArrowPressed: (() -> Void)?
+    var onRightArrowPressed: (() -> Void)?
     var onEscapePressed: (() -> Void)?
     var onClickOutsideOverlay: (() -> Void)?
     var onMouseMoved: (() -> Void)?
@@ -89,6 +91,10 @@ final class EventMonitorService {
                     onTabPressed?()
                 }
             }
+        case 123: // Left arrow
+            onLeftArrowPressed?()
+        case 124: // Right arrow
+            onRightArrowPressed?()
         case 125: // Down arrow
             onDownArrowPressed?()
         case 126: // Up arrow

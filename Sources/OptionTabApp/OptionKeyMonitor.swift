@@ -2,22 +2,31 @@ import AppKit
 import CoreGraphics
 import Foundation
 
-/// Tracks Option-key release events system-wide.
+/// Tracks Option-key press and release events system-wide.
 ///
 /// Runs from app launch and is never stopped, giving AppDelegate a reliable way to
-/// detect whether Option was released while window enumeration is in flight or while
-/// the overlay is visible. Requires Accessibility permission.
+/// detect whether Option was pressed or released while window enumeration is in flight
+/// or while the overlay is visible. Requires Accessibility permission.
 final class OptionKeyMonitor {
 
     private(set) var lastReleaseAt: Date?
     private var monitor: Any?
 
-    /// Installs the always-on global monitor for Option-release detection.
+    var onOptionPressed: (() -> Void)?
+    var onOptionReleased: (() -> Void)?
+
+    /// Installs the always-on global monitor for Option press/release detection.
     func start() {
         guard monitor == nil else { return }
         monitor = NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged]) { [weak self] event in
-            guard !event.modifierFlags.contains(.option) else { return }
-            self?.lastReleaseAt = Date()
+            guard let self else { return }
+            let optionDown = event.modifierFlags.contains(.option)
+            if optionDown {
+                self.onOptionPressed?()
+            } else {
+                self.lastReleaseAt = Date()
+                self.onOptionReleased?()
+            }
         }
     }
 
