@@ -2,6 +2,22 @@ import AppKit
 import ApplicationServices
 import OptionTabCore
 
+if CommandLine.arguments.contains("--debug-windows") {
+    let targetStore = TargetApplicationStore()
+    let discoveryService = WindowDiscoveryService()
+    let report = discoveryService.debugReport(
+        targetBundleIdentifiers: Set(targetStore.currentTargets()),
+        screenRecordingGranted: CGPreflightScreenCaptureAccess()
+    )
+    print(report, terminator: "")
+    try? report.write(
+        to: URL(fileURLWithPath: "/tmp/option-tab-debug-windows.log"),
+        atomically: true,
+        encoding: .utf8
+    )
+    exit(0)
+}
+
 if CommandLine.arguments.contains("--diagnose-windows") {
     let trusted = AXIsProcessTrusted()
     let screenRecordingGranted = CGPreflightScreenCaptureAccess()

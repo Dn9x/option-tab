@@ -2,6 +2,8 @@ import AppKit
 import ApplicationServices
 import Foundation
 
+private let raiseTraceQueue = DispatchQueue(label: "local.option-tab.raise-trace")
+
 /// Raises a `RuntimeWindowItem` across three paths.
 ///
 /// - **AX-only**: window is on the active Space and has no `CGWindowID`.
@@ -21,8 +23,11 @@ struct WindowRaiser {
     /// Raises the specified window and brings its application to the foreground.
     func raise(_ item: RuntimeWindowItem) {
         guard let app = NSRunningApplication(processIdentifier: item.processIdentifier) else {
+            recordRaiseTrace("raise no app pid=\(item.processIdentifier) title='\(item.snapshot.title)'")
             return
         }
+
+        recordRaiseTrace("raise start pid=\(item.processIdentifier) title='\(item.snapshot.title)' minimized=\(item.isMinimized) focus=\(item.focusTarget)")
 
         // Deminimize first if we have an AX element.
         switch item.focusTarget {
@@ -36,8 +41,9 @@ struct WindowRaiser {
 
         switch item.focusTarget {
         case let .axOnly(element):
-            AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+            let raised = AXUIElementPerformAction(element, kAXRaiseAction as CFString)
             app.activate()
+            recordRaiseTrace("axOnly raise result=\(raised.rawValue)")
 
         case let .hybrid(element, cgWindowID):
             let box = AXElementBox(element: element)
@@ -57,38 +63,66 @@ struct WindowRaiser {
     // MARK: - Hybrid Path
 
     private static func performHybridRaise(elementBox: AXElementBox, cgWindowID: CGWindowID, pid: pid_t) {
+        // Ensure the SkyLight connection is initialized before any SLPS calls.
+        _ = CGS_CONNECTION
+
+        guard let app = NSRunningApplication(processIdentifier: pid) else {
+            recordRaiseTrace("hybrid no app pid=\(pid) cgID=\(cgWindowID)")
+            return
+        }
+
         var psn = ProcessSerialNumber()
         let psnResult = _GetProcessForPID(pid, &psn)
-        guard psnResult == noErr else { return }
+        guard psnResult == noErr else {
+            recordRaiseTrace("hybrid GetProcessForPID failed pid=\(pid) err=\(psnResult)")
+            return
+        }
 
         let frontResult = _SLPSSetFrontProcessWithOptions(
             &psn,
             cgWindowID,
             SLPSMode.userGenerated.rawValue
         )
-        if frontResult != .success {
-            // Best-effort: log only in debug builds.
-            #if DEBUG
-            print("[Raise] _SLPSSetFrontProcessWithOptions failed cgID \(cgWindowID): \(frontResult)")
-            #endif
-        }
+        recordRaiseTrace("hybrid _SLPSSetFrontProcessWithOptions pid=\(pid) cgID=\(cgWindowID) result=\(frontResult.rawValue)")
 
         postMakeKeyWindowEvents(psn: &psn, cgWindowID: cgWindowID)
-        _ = AXUIElementPerformAction(elementBox.element, kAXRaiseAction as CFString)
+        let raised = AXUIElementPerformAction(elementBox.element, kAXRaiseAction as CFString)
+        recordRaiseTrace("hybrid AXRaise pid=\(pid) cgID=\(cgWindowID) result=\(raised.rawValue)")
+
+        DispatchQueue.main.async {
+            app.activate()
+            recordRaiseTrace("hybrid app.activate pid=\(pid) cgID=\(cgWindowID)")
+        }
     }
 
     // MARK: - SLPS-Only Fallback
 
     private static func performSLPSOnlyRaise(cgWindowID: CGWindowID, pid: pid_t) {
+        _ = CGS_CONNECTION
+
+        guard let app = NSRunningApplication(processIdentifier: pid) else {
+            recordRaiseTrace("slpsOnly no app pid=\(pid) cgID=\(cgWindowID)")
+            return
+        }
+
         var psn = ProcessSerialNumber()
         let psnResult = _GetProcessForPID(pid, &psn)
-        guard psnResult == noErr else { return }
-        _SLPSSetFrontProcessWithOptions(
+        guard psnResult == noErr else {
+            recordRaiseTrace("slpsOnly GetProcessForPID failed pid=\(pid) err=\(psnResult)")
+            return
+        }
+        let frontResult = _SLPSSetFrontProcessWithOptions(
             &psn,
             cgWindowID,
             SLPSMode.userGenerated.rawValue
         )
+        recordRaiseTrace("slpsOnly _SLPSSetFrontProcessWithOptions pid=\(pid) cgID=\(cgWindowID) result=\(frontResult.rawValue)")
         postMakeKeyWindowEvents(psn: &psn, cgWindowID: cgWindowID)
+
+        DispatchQueue.main.async {
+            app.activate()
+            recordRaiseTrace("slpsOnly app.activate pid=\(pid) cgID=\(cgWindowID)")
+        }
     }
 
     // MARK: - Make-Key Event Payload
@@ -115,10 +149,22 @@ struct WindowRaiser {
             kAXMinimizedAttribute as CFString,
             false as CFBoolean
         )
-        #if DEBUG
-        if result != .success {
-            print("[Raise] failed to deminimize '\(title)': \(result.rawValue)")
+        recordRaiseTrace("deminimize title='\(title)' result=\(result.rawValue)")
+    }
+}
+
+private func recordRaiseTrace(_ line: String) {
+    raiseTraceQueue.async {
+        let url = URL(fileURLWithPath: "/tmp/option-tab-raise-trace.log")
+        let text = "\(Date()) \(line)\n"
+        guard let data = text.data(using: .utf8) else { return }
+        if FileManager.default.fileExists(atPath: url.path),
+           let handle = try? FileHandle(forWritingTo: url) {
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+            try? handle.close()
+        } else {
+            try? data.write(to: url)
         }
-        #endif
     }
 }

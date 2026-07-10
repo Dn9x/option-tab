@@ -39,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         try? FileManager.default.removeItem(atPath: "/tmp/option-tab-raw-event-trace.log")
         try? FileManager.default.removeItem(atPath: "/tmp/option-tab-post-delivery-trace.log")
         try? FileManager.default.removeItem(atPath: "/tmp/option-tab-animation-trace.log")
+        try? FileManager.default.removeItem(atPath: "/tmp/option-tab-raise-trace.log")
 
         wireHotKeyService()
         wireEventMonitorService()

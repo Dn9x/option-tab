@@ -89,6 +89,99 @@ final class WindowDiscoveryService {
         return groups
     }
 
+    /// Returns a detailed textual report of the raw AX / CG / brute-force state for every app.
+    ///
+    /// This is intentionally verbose and is used only for `--debug-windows` diagnostics.
+    func debugReport(
+        targetBundleIdentifiers: Set<String>,
+        screenRecordingGranted: Bool
+    ) -> String {
+        let apps = NSWorkspace.shared.runningApplications
+            .filter { app in
+                app.activationPolicy == .regular
+                    && !app.isTerminated
+                    && app.processIdentifier != ProcessInfo.processInfo.processIdentifier
+            }
+            .sorted {
+                ($0.localizedName ?? "").localizedCaseInsensitiveCompare($1.localizedName ?? "") == .orderedAscending
+            }
+
+        var lines: [String] = []
+        lines.append("Debug report: targetBundleIDs=\(targetBundleIdentifiers.sorted()) screenRecording=\(screenRecordingGranted)")
+
+        for app in apps {
+            let appName = app.localizedName ?? app.bundleIdentifier ?? "Unknown App"
+            let bundleIdentifier = app.bundleIdentifier ?? "pid.\(app.processIdentifier)"
+            let pid = app.processIdentifier
+            let isTarget = targetBundleIdentifiers.contains(bundleIdentifier)
+            lines.append("")
+            lines.append("=== \(appName) [\(bundleIdentifier)] pid=\(pid) target=\(isTarget) ===")
+
+            if isTarget && screenRecordingGranted {
+                let appElement = AXUIElementCreateApplication(pid)
+                configureMessagingTimeout(for: appElement)
+
+                let axElements = directWindowElements(from: appElement)
+                lines.append("AX standard windows: \(axElements.count)")
+                for (index, element) in axElements.enumerated() {
+                    let title = windowTitle(element, fallback: appName)
+                    let subrole = stringAttribute(kAXSubroleAttribute, from: element) ?? "<nil>"
+                    let cgID = axCGWindowID(of: element).map(String.init) ?? "<nil>"
+                    let minimized = boolAttribute(kAXMinimizedAttribute, from: element) ?? false
+                    lines.append("  ax[\(index)] title='\(title)' subrole=\(subrole) cgID=\(cgID) minimized=\(minimized)")
+                }
+
+                let realIDs = realCGWindowIDs(for: pid)
+                let cgSnapshots = CGWindowSnapshotProvider.snapshots(for: pid)
+                let activeSpaces = currentActiveSpaceIDs()
+                lines.append("CG snapshots: \(cgSnapshots.count) realCGWindowIDs: \(realIDs.sorted()) activeSpaces: \(activeSpaces)")
+                for (index, snapshot) in cgSnapshots.enumerated() {
+                    let spaces = cgsSpaces(for: snapshot.windowID).map { String($0) }.joined(separator: ",")
+                    lines.append("  cg[\(index)] windowID=\(snapshot.windowID) title='\(snapshot.title)' alpha=\(snapshot.alpha) bounds=\(snapshot.bounds) onscreen=\(snapshot.isOnscreen) spaces=[\(spaces)]")
+                }
+
+                let budget = BruteForceBudget(
+                    maxAttempts: Self.bruteForceTotalAttemptsLimit,
+                    deadline: DispatchTime.now() + Self.discoveryTimeBudget
+                )
+                if let group = runtimeGroup(
+                    for: app,
+                    targetBundleIdentifiers: targetBundleIdentifiers,
+                    screenRecordingGranted: screenRecordingGranted,
+                    budget: budget
+                ) {
+                    lines.append("Final entries: \(group.windows.count)")
+                    for item in group.windows {
+                        let focus = String(describing: item.focusTarget)
+                        lines.append("  -> id=\(item.snapshot.id) title='\(item.snapshot.title)' cgID=\(item.cgWindowID.map(String.init) ?? "<nil>") focus=\(focus) minimized=\(item.isMinimized)")
+                    }
+                } else {
+                    lines.append("Final entries: 0")
+                }
+            } else {
+                let appElement = AXUIElementCreateApplication(pid)
+                configureMessagingTimeout(for: appElement)
+                let axWindows = collectWindowElements(from: appElement)
+                lines.append("Lightweight AX windows: \(axWindows.count)")
+                for (index, window) in axWindows.enumerated() {
+                    let title = windowTitle(window, fallback: appName)
+                    lines.append("  ax[\(index)] title='\(title)'")
+                }
+
+                if let group = lightweightRuntimeGroup(for: app) {
+                    lines.append("Final entries: \(group.windows.count)")
+                    for item in group.windows {
+                        lines.append("  -> id=\(item.snapshot.id) title='\(item.snapshot.title)'")
+                    }
+                } else {
+                    lines.append("Final entries: 0")
+                }
+            }
+        }
+
+        return lines.joined(separator: "\n") + "\n"
+    }
+
     // MARK: - Per-App Discovery
 
     private func timedRuntimeGroup(
@@ -229,6 +322,11 @@ final class WindowDiscoveryService {
             if isGhostWindow(snapshot, activeSpaceIDs: activeSpaces, appIsHidden: appIsHidden) {
                 continue
             }
+            // Active-Space windows should be visible to AX. If we only have a CG entry
+            // on the active Space, it is almost always a phantom/preview and should be dropped.
+            if isOnActiveSpace(snapshot.windowID, activeSpaceIDs: activeSpaces) {
+                continue
+            }
             cgOnlyEntries.append(WindowEntry(
                 element: nil,
                 cgID: snapshot.windowID,
@@ -275,18 +373,12 @@ final class WindowDiscoveryService {
 
         let runtimeItems = axWindows.compactMap { axWindow -> RuntimeWindowItem? in
             guard isUsableWindow(axWindow) else { return nil }
-            let title = windowTitle(axWindow, fallback: appName)
-            let id = nextWindowIDValue()
-            let snapshot = WindowSnapshot(id: id, title: title)
-            return RuntimeWindowItem(
-                snapshot: snapshot,
+            return makeRuntimeWindowItem(
+                axWindow: axWindow,
                 appName: appName,
                 bundleIdentifier: bundleIdentifier,
                 processIdentifier: pid,
-                icon: app.icon,
-                cgWindowID: nil,
-                isMinimized: boolAttribute(kAXMinimizedAttribute, from: axWindow) ?? false,
-                focusTarget: .axOnly(axElement: axWindow)
+                icon: app.icon
             )
         }
 
@@ -427,17 +519,17 @@ final class WindowDiscoveryService {
         }
         let snapshot = WindowSnapshot(id: id, title: entry.title)
 
+        // Standard AX elements are current-Space windows: AX-only raise is the most reliable path.
+        // Brute-force AX elements are cross-Space windows: use the hybrid SLPS + AX path.
+        // CG-only entries have no AX element: best-effort SLPS-only fallback.
         let focusTarget: RuntimeFocusTarget
-        switch (entry.element, entry.cgID) {
-        case let (element?, cgID?):
-            focusTarget = .hybrid(axElement: element, cgWindowID: cgID)
-        case let (nil, cgID?):
-            focusTarget = .cgOnly(cgWindowID: cgID)
-        case let (element?, nil):
-            focusTarget = .axOnly(axElement: element)
-        default:
-            // CG-only entries always have a cgID; this branch is unreachable.
-            focusTarget = .cgOnly(cgWindowID: 0)
+        switch entry.source {
+        case .axStandard:
+            focusTarget = .axOnly(axElement: entry.element!)
+        case .axBrute:
+            focusTarget = .hybrid(axElement: entry.element!, cgWindowID: entry.cgID!)
+        case .cgOnly:
+            focusTarget = .cgOnly(cgWindowID: entry.cgID!)
         }
 
         return RuntimeWindowItem(
@@ -452,12 +544,40 @@ final class WindowDiscoveryService {
         )
     }
 
+    private func makeRuntimeWindowItem(
+        axWindow: AXUIElement,
+        appName: String,
+        bundleIdentifier: String,
+        processIdentifier: pid_t,
+        icon: NSImage?
+    ) -> RuntimeWindowItem {
+        let title = windowTitle(axWindow, fallback: appName)
+        let id = nextWindowIDValue()
+        let snapshot = WindowSnapshot(id: id, title: title)
+        return RuntimeWindowItem(
+            snapshot: snapshot,
+            appName: appName,
+            bundleIdentifier: bundleIdentifier,
+            processIdentifier: processIdentifier,
+            icon: icon,
+            cgWindowID: nil,
+            isMinimized: boolAttribute(kAXMinimizedAttribute, from: axWindow) ?? false,
+            focusTarget: .axOnly(axElement: axWindow)
+        )
+    }
+
     // MARK: - Ghost Filter
 
     private func isGhostWindow(_ snapshot: CGWindowSnapshot, activeSpaceIDs: Set<Int>, appIsHidden: Bool) -> Bool {
         guard !snapshot.isOnscreen else { return false }
         if appIsHidden { return false }
         let windowSpaces = Set(cgsSpaces(for: snapshot.windowID).map { Int($0) })
+        guard !windowSpaces.isEmpty else { return false }
+        return !windowSpaces.isDisjoint(with: activeSpaceIDs)
+    }
+
+    private func isOnActiveSpace(_ windowID: CGWindowID, activeSpaceIDs: Set<Int>) -> Bool {
+        let windowSpaces = Set(cgsSpaces(for: windowID).map { Int($0) })
         guard !windowSpaces.isEmpty else { return false }
         return !windowSpaces.isDisjoint(with: activeSpaceIDs)
     }
