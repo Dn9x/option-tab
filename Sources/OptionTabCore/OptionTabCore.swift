@@ -56,16 +56,23 @@ public struct WindowSwitchingSession: Equatable {
 public struct WindowSwitchingModel {
     public init() {}
 
-    public func visibleItems(from groups: [AppWindowGroup]) -> [VisibleWindowItem] {
+    public func visibleItems(
+        from groups: [AppWindowGroup],
+        targetBundleIdentifiers: Set<String> = []
+    ) -> [VisibleWindowItem] {
         groups.flatMap { group in
-            guard group.windows.count > 1 else { return [VisibleWindowItem]() }
+            let isTarget = targetBundleIdentifiers.contains(group.bundleIdentifier)
+            guard isTarget || group.windows.count > 1 else { return [VisibleWindowItem]() }
             return group.windows.map { window in
                 VisibleWindowItem(app: group, window: window)
             }
         }
     }
 
-    public func startSession(with groups: [AppWindowGroup]) -> WindowSwitchingSession {
-        WindowSwitchingSession(items: visibleItems(from: groups), selectedIndex: 0)
+    public func startSession(
+        with groups: [AppWindowGroup],
+        targetBundleIdentifiers: Set<String> = []
+    ) -> WindowSwitchingSession {
+        WindowSwitchingSession(items: visibleItems(from: groups, targetBundleIdentifiers: targetBundleIdentifiers), selectedIndex: 0)
     }
 }

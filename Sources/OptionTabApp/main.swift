@@ -4,10 +4,18 @@ import OptionTabCore
 
 if CommandLine.arguments.contains("--diagnose-windows") {
     let trusted = AXIsProcessTrusted()
-    let provider = AccessibilityWindowProvider()
+    let screenRecordingGranted = CGPreflightScreenCaptureAccess()
+    let discoveryService = WindowDiscoveryService()
+    let targetStore = TargetApplicationStore()
     let model = WindowSwitchingModel()
-    let groups = provider.windowGroups()
-    let visibleItems = model.visibleItems(from: groups.map(\.snapshot))
+    let groups = discoveryService.windowGroups(
+        targetBundleIdentifiers: Set(targetStore.currentTargets()),
+        screenRecordingGranted: screenRecordingGranted
+    )
+    let visibleItems = model.visibleItems(
+        from: groups.map(\.snapshot),
+        targetBundleIdentifiers: Set(targetStore.currentTargets())
+    )
     let diagnostics = RuntimeDiagnostics(
         accessibilityTrusted: trusted,
         eventTapAvailable: EventTapController.canCreateEventTapForDiagnostics(),
@@ -26,9 +34,6 @@ if CommandLine.arguments.contains("--diagnose-windows") {
             output += "  - \(window.title)\n"
         }
     }
-    let debugReport = provider.debugReport()
-    output += "\n--- debugReport ---\n"
-    output += debugReport
     print(output, terminator: "")
     try? output.write(
         to: URL(fileURLWithPath: "/tmp/option-tab-diagnose-windows.log"),

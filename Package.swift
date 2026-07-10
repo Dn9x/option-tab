@@ -15,7 +15,13 @@ let package = Package(
         .target(name: "OptionTabCore"),
         .executableTarget(
             name: "OptionTabApp",
-            dependencies: ["OptionTabCore"]
+            dependencies: ["OptionTabCore"],
+            linkerSettings: [
+                .linkedFramework("ApplicationServices"),
+                .linkedFramework("CoreGraphics"),
+                .linkedFramework("SkyLight"),
+                .unsafeFlags(["-F", "/System/Library/PrivateFrameworks"])
+            ]
         ),
         .testTarget(
             name: "OptionTabCoreTests",

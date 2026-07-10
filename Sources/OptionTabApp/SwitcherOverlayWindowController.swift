@@ -51,6 +51,20 @@ final class SwitcherOverlayWindowController {
         }
     }
 
+    func hideImmediate(relinquishingKey: Bool) {
+        if relinquishingKey {
+            (panel as? OverlayPanel)?.canBecomeKeyOverride = false
+        }
+        panel?.orderOut(nil)
+        (panel as? OverlayPanel)?.canBecomeKeyOverride = true
+        selectionHighlightView?.removeFromSuperview()
+        blurView = nil
+        selectionHighlightView = nil
+        itemViews.removeAll()
+        selectedWindowID = nil
+        selectionStep = 0
+    }
+
     func hide() {
         panel?.orderOut(nil)
         selectionHighlightView?.removeFromSuperview()
@@ -62,7 +76,7 @@ final class SwitcherOverlayWindowController {
     }
 
     private func makePanel() -> NSPanel {
-        let panel = NSPanel(
+        let panel = OverlayPanel(
             contentRect: NSRect(x: 0, y: 0, width: 720, height: 180),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
@@ -415,4 +429,10 @@ private final class SelectionHighlightView: NSView {
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
+}
+
+private final class OverlayPanel: NSPanel {
+    var canBecomeKeyOverride: Bool = true
+
+    override var canBecomeKey: Bool { canBecomeKeyOverride }
 }

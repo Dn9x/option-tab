@@ -3,7 +3,10 @@ import ApplicationServices
 import OptionTabCore
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private let windowProvider = AccessibilityWindowProvider()
+    private let permissionsMonitor = PermissionsMonitor()
+    private let targetApplicationStore = TargetApplicationStore()
+    private let windowDiscoveryService = WindowDiscoveryService()
+    private let windowRaiser = WindowRaiser()
     private let model = WindowSwitchingModel()
     private let eventPolicy = SwitcherEventPolicy()
     private let overlay = SwitcherOverlayWindowController()
@@ -27,6 +30,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         installStatusItem()
         requestAccessibilityPermission()
+        permissionsMonitor.delegate = self
+        permissionsMonitor.startPolling()
+        permissionsMonitor.requestScreenRecordingAccess()
         try? FileManager.default.removeItem(atPath: "/tmp/option-tab-event-trace.log")
         try? FileManager.default.removeItem(atPath: "/tmp/option-tab-raw-event-trace.log")
         try? FileManager.default.removeItem(atPath: "/tmp/option-tab-post-delivery-trace.log")
@@ -41,19 +47,101 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func installStatusItem() {
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.title = "⌥⇥"
-        item.button?.toolTip = "Option-tab"
+        let item: NSStatusItem
+        if let existing = statusItem {
+            item = existing
+        } else {
+            item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+            item.button?.title = "⌥⇥"
+            item.button?.toolTip = "Option+Tab window switcher. Cross-Space discovery uses Screen Recording permission for whitelisted apps."
+            statusItem = item
+        }
 
         let menu = NSMenu()
         menu.addItem(NSMenuItem(title: "Option-tab is running", action: nil, keyEquivalent: ""))
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(screenRecordingStatusItem())
+        menu.addItem(NSMenuItem(title: "Request Screen Recording", action: #selector(requestScreenRecording), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Open Screen Recording Settings", action: #selector(openScreenRecordingSettings), keyEquivalent: ""))
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(crossSpaceTargetsMenuItem())
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "Open Accessibility Settings", action: #selector(openAccessibilitySettings), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Open Input Monitoring Settings", action: #selector(openInputMonitoringSettings), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "Quit Option-tab", action: #selector(quit), keyEquivalent: "q"))
         item.menu = menu
-        statusItem = item
+    }
+
+    private func screenRecordingStatusItem() -> NSMenuItem {
+        let state = permissionsMonitor.isScreenRecordingGranted ? "granted" : "not granted"
+        return NSMenuItem(title: "Screen Recording: \(state)", action: nil, keyEquivalent: "")
+    }
+
+    private func crossSpaceTargetsMenuItem() -> NSMenuItem {
+        let item = NSMenuItem(title: "Cross-Space Targets", action: nil, keyEquivalent: "")
+        let submenu = NSMenu()
+
+        for target in targetApplicationStore.currentTargets() {
+            let targetItem = NSMenuItem(title: target, action: #selector(removeTarget(_:)), keyEquivalent: "")
+            targetItem.state = .on
+            targetItem.representedObject = target
+            submenu.addItem(targetItem)
+        }
+
+        if submenu.items.isEmpty {
+            let emptyItem = NSMenuItem(title: "No targets configured", action: nil, keyEquivalent: "")
+            emptyItem.isEnabled = false
+            submenu.addItem(emptyItem)
+        }
+
+        submenu.addItem(NSMenuItem.separator())
+
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        let ownBundleID = Bundle.main.bundleIdentifier ?? "local.option-tab"
+        let frontmostID = frontmost?.bundleIdentifier
+        let canAdd: Bool
+        let addTitle: String
+        if let frontmostID, frontmostID != ownBundleID, !targetApplicationStore.isTarget(bundleIdentifier: frontmostID) {
+            canAdd = true
+            let appName = frontmost?.localizedName ?? frontmostID
+            addTitle = "Add Current App: \(appName)"
+        } else if let frontmostID, targetApplicationStore.isTarget(bundleIdentifier: frontmostID) {
+            canAdd = false
+            let appName = frontmost?.localizedName ?? frontmostID
+            addTitle = "Current app (\(appName)) is already a target"
+        } else {
+            canAdd = false
+            addTitle = "Add Current App"
+        }
+        let addItem = NSMenuItem(title: addTitle, action: #selector(addCurrentTarget(_:)), keyEquivalent: "")
+        addItem.isEnabled = canAdd
+        addItem.representedObject = frontmostID
+        submenu.addItem(addItem)
+
+        item.submenu = submenu
+        return item
+    }
+
+    @objc private func requestScreenRecording() {
+        permissionsMonitor.requestScreenRecordingAccess()
+        installStatusItem()
+    }
+
+    @objc private func openScreenRecordingSettings() {
+        permissionsMonitor.openScreenRecordingSettings()
+    }
+
+    @objc private func removeTarget(_ sender: NSMenuItem) {
+        guard let bundleID = sender.representedObject as? String else { return }
+        targetApplicationStore.removeTarget(bundleID)
+        installStatusItem()
+    }
+
+    @objc private func addCurrentTarget(_ sender: NSMenuItem) {
+        guard let bundleID = sender.representedObject as? String else { return }
+        targetApplicationStore.addTarget(bundleID)
+        installStatusItem()
     }
 
     @objc private func openAccessibilitySettings() {
@@ -216,7 +304,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         sessionPreparationQueue.async { [weak self] in
             guard let self else { return }
-            let runtimeGroups = self.windowProvider.windowGroups()
+            let runtimeGroups = self.windowDiscoveryService.windowGroups(
+                targetBundleIdentifiers: Set(self.targetApplicationStore.currentTargets()),
+                screenRecordingGranted: self.permissionsMonitor.isScreenRecordingGranted
+            )
             DispatchQueue.main.async {
                 self.completePreparedSession(runtimeGroups, generation: generation)
             }
@@ -234,7 +325,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let groups = runtimeGroups.map(\.snapshot)
-        var session = model.startSession(with: groups)
+        let targets = Set(targetApplicationStore.currentTargets())
+        var session = model.startSession(with: groups, targetBundleIdentifiers: targets)
         guard !session.items.isEmpty else {
             clearPreparationState()
             lastDecision = "noVisibleItems"
@@ -320,10 +412,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        overlay.hide()
+        overlay.hideImmediate(relinquishingKey: true)
         activeSession = nil
         runtimeItemsByWindowID.removeAll()
-        windowProvider.focus(runtimeItem)
+        windowRaiser.raise(runtimeItem)
     }
 
     private func cancelSelection() {
@@ -375,5 +467,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if alert.runModal() == .alertFirstButtonReturn {
             openAccessibilitySettings()
         }
+    }
+}
+
+extension AppDelegate: PermissionsMonitorDelegate {
+    func permissionsMonitor(
+        _ monitor: PermissionsMonitor,
+        accessibilityGranted: Bool,
+        screenRecordingGranted: Bool
+    ) {
+        installStatusItem()
+    }
+
+    func permissionsMonitorScreenRecordingChanged(_ monitor: PermissionsMonitor) {
+        installStatusItem()
     }
 }

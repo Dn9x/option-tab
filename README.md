@@ -36,12 +36,21 @@ Grant macOS permissions to this installed app.
 
 macOS requires privacy permissions for this app:
 
-- Accessibility
-- Input Monitoring
+- Accessibility (required)
+- Input Monitoring (required)
+- Screen Recording (optional, enables cross-Space window discovery)
 
 Open `dist/Option-tab.app` once, then grant the permissions in System Settings > Privacy & Security. Relaunch the app after granting permissions.
 
-The menu bar item `⌥⇥` also includes shortcuts to open the Accessibility and Input Monitoring settings panes.
+The menu bar item `⌥⇥` also includes shortcuts to open the Accessibility, Input Monitoring, and Screen Recording settings panes.
+
+## Cross-Space window discovery
+
+By default the app only sees windows on the current Space. To discover windows on other Spaces it uses Screen Recording permission to enumerate windows via Core Graphics, then tries to resolve an Accessibility element for each missing window.
+
+To keep hotkey latency low, the cross-Space scan is limited to a whitelist of commonly multi-window applications (browsers, Finder, terminals). You can view and edit this list from the `Cross-Space Targets` submenu in the status-bar menu.
+
+If Screen Recording is denied, the app falls back to showing windows on the current Space only.
 
 ## Diagnostics
 
