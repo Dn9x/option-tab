@@ -11,3 +11,5 @@ dist/
 
 # Claude Code workspace artifacts
 .codebase-memory/
+.DS_Store
+**/.DS_Store

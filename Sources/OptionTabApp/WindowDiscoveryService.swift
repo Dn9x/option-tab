@@ -40,21 +40,23 @@ final class WindowDiscoveryService {
 
     // MARK: - Public API
 
-    /// Returns runtime window groups for all regular running applications.
+    /// Returns runtime window groups for whitelisted applications only.
     ///
     /// - Parameters:
-    ///   - targetBundleIdentifiers: Bundle IDs that should receive the cross-Space scan.
+    ///   - targetBundleIdentifiers: Bundle IDs that should be scanned.
     ///   - screenRecordingGranted: Whether Screen Recording is authorized; without it
-    ///     the cross-Space path is skipped entirely.
+    ///     the cross-Space path is skipped and only current-Space windows are found.
     func windowGroups(
         targetBundleIdentifiers: Set<String>,
         screenRecordingGranted: Bool
     ) -> [RuntimeWindowGroup] {
         let apps = NSWorkspace.shared.runningApplications
             .filter { app in
-                app.activationPolicy == .regular
+                guard let bundleIdentifier = app.bundleIdentifier else { return false }
+                return app.activationPolicy == .regular
                     && !app.isTerminated
                     && app.processIdentifier != ProcessInfo.processInfo.processIdentifier
+                    && targetBundleIdentifiers.contains(bundleIdentifier)
             }
 
         recordTrace("windowGroups start apps=\(apps.count) screenRecording=\(screenRecordingGranted)")

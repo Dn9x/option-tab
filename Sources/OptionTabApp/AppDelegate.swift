@@ -275,11 +275,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleOptionPressed() {
-        // Pre-warm window discovery as soon as Option is held, so that the overlay
-        // can appear instantly when Tab is pressed. Avoid redundant work if a session
-        // is already active or being prepared.
-        guard activeSession == nil, !isPreparingSession else { return }
-        startPreparingSession()
+        // No-op: the overlay is intentionally shown only on Option+Tab, not when
+        // Option is pressed alone. Pre-warming on Option press interfered with
+        // Option-based shortcuts in other applications.
     }
 
     private func handleOptionTab() {
